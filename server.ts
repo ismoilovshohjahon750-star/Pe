@@ -24,8 +24,10 @@ import {
 } from './src/server/pcAgentExeBuilder.ts';
 import { buildPythonPcAgent } from './src/server/pcAgentPython.ts';
 import { buildWindows10AgentPs1 } from './src/server/win10AgentScript.ts';
+import { sharedKeyPool } from './src/server/aiProviders.ts';
 import {
   formatGeminiError,
+  resetGeminiLocationBlock,
   runJarvisChat,
   synthesizeJarvisSpeech,
   transcribeJarvisAudio,
@@ -405,6 +407,8 @@ async function startServer() {
       const groqKeys = Array.isArray(req.body?.groqKeys) ? req.body.groqKeys : undefined;
       const openRouterKeys = Array.isArray(req.body?.openRouterKeys) ? req.body.openRouterKeys : undefined;
       saveSettingsKeys({ geminiKeys, groqKeys, openRouterKeys });
+      sharedKeyPool.clear();
+      resetGeminiLocationBlock();
       res.json({ ok: true, keys: getSettingsKeys() });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });

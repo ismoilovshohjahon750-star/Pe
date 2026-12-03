@@ -236,7 +236,7 @@ export function SettingsModal({
               <span className="text-[10px] text-white/50">10 tagacha qo‘llab-quvvatlanadi</span>
             </div>
             <p className="text-white/65 text-[11px]">
-              AIza... bilan boshlanuvchi Gemini API kalitlari. Limit tugasa avtomatik navbatdagisiga o‘tadi.
+              AIza... bilan boshlanuvchi Gemini API kalitlari. Limit tugasa yoki server joylashuvi bloklansa, avtomatik Groq / OpenRouter zaxira kalitlariga o‘tadi.
             </p>
             <textarea
               rows={4}

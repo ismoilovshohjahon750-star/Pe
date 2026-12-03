@@ -102,7 +102,26 @@ test('classifyUpstreamFailure identifies 429/402 quota and 503/403 key rotation 
   assert.equal(classifyUpstreamFailure({ status: 402, message: 'Insufficient credits' }).shouldRotateKey, true);
   assert.equal(classifyUpstreamFailure({ status: 503, message: 'UNAVAILABLE' }).shouldRotateKey, true);
   assert.equal(classifyUpstreamFailure({ status: 403, message: 'API_KEY_INVALID' }).shouldRotateKey, true);
-  assert.equal(classifyUpstreamFailure({ status: 400, message: 'Bad user audio payload' }).shouldRotateKey, false);
+
+  const badAudio = classifyUpstreamFailure({ status: 400, message: 'Bad user audio payload' });
+  assert.equal(badAudio.shouldRotateKey, false);
+  assert.equal(badAudio.locationUnsupported, false);
+
+  const geo400 = classifyUpstreamFailure({
+    status: 400,
+    message: '{"error":{"code":400,"message":"User location is not supported for the API use.","status":"FAILED_PRECONDITION"}}',
+  });
+  assert.equal(geo400.locationUnsupported, true);
+  assert.equal(geo400.keyInvalid, false);
+  assert.equal(geo400.shouldRotateKey, false);
+  assert.ok(geo400.cooldownMs > 0);
+
+  const geo403 = classifyUpstreamFailure({
+    status: 403,
+    message: 'User location is not supported for the API use.',
+  });
+  assert.equal(geo403.locationUnsupported, true);
+  assert.equal(geo403.keyInvalid, false);
 });
 
 test('cleanUzbekTranscript rejects Chinese/Arabic/Hindi hallucinations and normalizes Uzbek Cyrillic/Latin', () => {

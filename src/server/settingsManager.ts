@@ -127,6 +127,12 @@ export function saveSettingsKeys(data: {
   if (process.env.APP_URL) {
     envLines.push(`APP_URL="${process.env.APP_URL}"`);
   }
+  if (process.env.GEMINI_BASE_URL) {
+    envLines.push(`GEMINI_BASE_URL="${process.env.GEMINI_BASE_URL}"`);
+  }
+  if (process.env.SITE_ACCESS_PIN) {
+    envLines.push(`SITE_ACCESS_PIN="${process.env.SITE_ACCESS_PIN}"`);
+  }
 
   fs.writeFileSync(ENV_PATH, envLines.join('\n') + '\n', 'utf-8');
   dotenv.config({ path: ENV_PATH, override: true });

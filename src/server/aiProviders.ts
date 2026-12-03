@@ -71,9 +71,15 @@ export function classifyUpstreamFailure(err: unknown): {
   message: string;
   shouldRotateKey: boolean;
   keyInvalid: boolean;
+  locationUnsupported: boolean;
   cooldownMs: number;
 } {
-  const rawMsg = err instanceof Error ? err.message : String(err || 'Upstream AI error');
+  const rawMsg =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'object' && err !== null && 'message' in err && typeof (err as { message?: unknown }).message === 'string'
+        ? (err as { message: string }).message
+        : String(err || 'Upstream AI error');
   const lower = rawMsg.toLowerCase();
   const statusProp =
     typeof err === 'object' && err !== null && 'status' in err
@@ -81,6 +87,22 @@ export function classifyUpstreamFailure(err: unknown): {
       : NaN;
 
   const status = Number.isFinite(statusProp) && statusProp >= 400 ? statusProp : 500;
+
+  if (
+    lower.includes('user location is not supported') ||
+    lower.includes('location is not supported') ||
+    lower.includes('not available in your country') ||
+    lower.includes('region is not supported')
+  ) {
+    return {
+      status: status === 403 ? 403 : 400,
+      message: rawMsg,
+      shouldRotateKey: false,
+      keyInvalid: false,
+      locationUnsupported: true,
+      cooldownMs: 5 * 60_000,
+    };
+  }
 
   if (
     status === 401 ||
@@ -96,6 +118,7 @@ export function classifyUpstreamFailure(err: unknown): {
       message: rawMsg,
       shouldRotateKey: true,
       keyInvalid: true,
+      locationUnsupported: false,
       cooldownMs: 30 * 60_000,
     };
   }
@@ -115,6 +138,7 @@ export function classifyUpstreamFailure(err: unknown): {
       message: rawMsg,
       shouldRotateKey: true,
       keyInvalid: false,
+      locationUnsupported: false,
       cooldownMs: 45_000,
     };
   }
@@ -133,6 +157,7 @@ export function classifyUpstreamFailure(err: unknown): {
       message: rawMsg,
       shouldRotateKey: true,
       keyInvalid: false,
+      locationUnsupported: false,
       cooldownMs: 25_000,
     };
   }
@@ -142,6 +167,7 @@ export function classifyUpstreamFailure(err: unknown): {
     message: rawMsg,
     shouldRotateKey: false,
     keyInvalid: false,
+    locationUnsupported: false,
     cooldownMs: 0,
   };
 }

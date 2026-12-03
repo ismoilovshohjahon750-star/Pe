@@ -43,10 +43,12 @@ const OPENROUTER_TTS_MODEL = 'openai/gpt-4o-audio-preview';
 const MAX_TOOL_STEPS = 8;
 
 function createGeminiClient(apiKey: string): GoogleGenAI {
+  const customBaseUrl = (process.env.GEMINI_BASE_URL || '').trim();
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
       timeout: 22000,
+      ...(customBaseUrl ? { baseUrl: customBaseUrl } : {}),
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -99,8 +101,15 @@ function extractUpstreamErrorMessage(raw: string): string {
 }
 
 export function formatGeminiError(err: unknown): { status: number; message: string } {
-  const rawMsg = err instanceof Error ? err.message : String(err || 'J.A.R.V.I.S. xatoligi');
+  const rawMsg =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'object' && err !== null && 'message' in err && typeof (err as { message?: unknown }).message === 'string'
+        ? (err as { message: string }).message
+        : String(err || 'J.A.R.V.I.S. xatoligi');
   const cleanMsg = extractUpstreamErrorMessage(rawMsg);
+  const lowerClean = cleanMsg.toLowerCase();
+  const lowerRaw = rawMsg.toLowerCase();
   const statusProp =
     typeof err === 'object' && err !== null && 'status' in err
       ? Number((err as { status?: unknown }).status)
@@ -110,12 +119,25 @@ export function formatGeminiError(err: unknown): { status: number; message: stri
     return { status: 503, message: cleanMsg };
   }
   if (
+    lowerClean.includes('user location is not supported') ||
+    lowerClean.includes('location is not supported') ||
+    lowerClean.includes('not available in your country') ||
+    lowerClean.includes('region is not supported') ||
+    lowerRaw.includes('user location is not supported')
+  ) {
+    return {
+      status: statusProp === 403 ? 403 : 400,
+      message:
+        'Server joylashuvi Gemini API tomonidan qo‘llab-quvvatlanmaydi ("User location is not supported"). Yechim: 1) Render.com da Region ni Oregon (US West) yoki Virginia (US East) ga o‘zgartiring; yoki 2) Sozlamalar bo‘limiga Groq (gsk_...) yoxud OpenRouter (sk-or-...) zaxira kalitini kiriting — shunda J.A.R.V.I.S. avtomatik ulardan foydalanadi.',
+    };
+  }
+  if (
     statusProp === 403 ||
     statusProp === 401 ||
     rawMsg.includes('PERMISSION_DENIED') ||
     rawMsg.includes('API_KEY_INVALID') ||
-    cleanMsg.toLowerCase().includes('api key not valid') ||
-    (statusProp === 400 && cleanMsg.toLowerCase().includes('api key'))
+    lowerClean.includes('api key not valid') ||
+    (statusProp === 400 && lowerClean.includes('api key'))
   ) {
     return {
       status: statusProp === 400 ? 400 : 403,
@@ -143,8 +165,8 @@ export function formatGeminiError(err: unknown): { status: number; message: stri
     };
   }
   if (
-    cleanMsg.toLowerCase().includes('aborted') ||
-    cleanMsg.toLowerCase().includes('timeout') ||
+    lowerClean.includes('aborted') ||
+    lowerClean.includes('timeout') ||
     statusProp === 504
   ) {
     return {
@@ -159,6 +181,15 @@ export function formatGeminiError(err: unknown): { status: number; message: stri
 }
 
 let primaryCooldownUntil = 0;
+let geminiLocationBlockedUntil = 0;
+
+export function isGeminiLocationTemporarilyBlocked(nowMs = Date.now()): boolean {
+  return nowMs < geminiLocationBlockedUntil;
+}
+
+export function resetGeminiLocationBlock(): void {
+  geminiLocationBlockedUntil = 0;
+}
 
 async function generateGeminiWithKeyRotation(params: {
   contents: Content[];
@@ -170,6 +201,10 @@ async function generateGeminiWithKeyRotation(params: {
     };
   };
 }) {
+  if (isGeminiLocationTemporarilyBlocked() && hasBackupProvidersReady()) {
+    throw Object.assign(new Error('User location is not supported for the API use.'), { status: 400 });
+  }
+
   const models =
     Date.now() < primaryCooldownUntil
       ? [GEMINI_FALLBACK_MODEL, GEMINI_CHAT_MODEL]
@@ -208,6 +243,10 @@ async function generateGeminiWithKeyRotation(params: {
       } catch (err) {
         lastError = err;
         const info = classifyUpstreamFailure(err);
+        if (info.locationUnsupported) {
+          geminiLocationBlockedUntil = Date.now() + info.cooldownMs;
+          throw err;
+        }
         if (info.status === 400) {
           throw err;
         }
@@ -860,7 +899,10 @@ export async function runJarvisChat(
 
   let lastError: unknown;
 
-  if (getOrderedKeysForAttempt('gemini').length > 0) {
+  if (
+    getOrderedKeysForAttempt('gemini').length > 0 &&
+    !(isGeminiLocationTemporarilyBlocked() && hasBackupProvidersReady())
+  ) {
     try {
       const toolOutcomes: ToolOutcome[] = [];
       let response = await generateGeminiWithKeyRotation({
@@ -980,7 +1022,7 @@ export async function runJarvisChat(
     } catch (err) {
       lastError = err;
       const info = classifyUpstreamFailure(err);
-      if (info.status === 400) {
+      if (info.status === 400 && !info.locationUnsupported) {
         throw err;
       }
     }
@@ -1168,53 +1210,59 @@ export async function transcribeJarvisAudio(base64Audio: string, mimeType: strin
   // 1. Primary: Gemini API across configured models and GEMINI_API_KEY* keys
   const sttModels = [GEMINI_CHAT_MODEL, GEMINI_FALLBACK_MODEL];
   const allowCooledFallback = !hasBackupProvidersReady();
-  for (const model of sttModels) {
-    const geminiKeys = sharedKeyPool.getAvailableKeysForModel(
-      'gemini',
-      model,
-      process.env,
-      Date.now(),
-      allowCooledFallback,
-    );
-    for (const apiKey of geminiKeys) {
-      const ai = createGeminiClient(apiKey);
-      try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: {
-            parts: [
-              {
-                inlineData: {
-                  mimeType: prepared.mimeType,
-                  data: prepared.base64,
+  if (!(isGeminiLocationTemporarilyBlocked() && hasBackupProvidersReady())) {
+    geminiSttLoop: for (const model of sttModels) {
+      const geminiKeys = sharedKeyPool.getAvailableKeysForModel(
+        'gemini',
+        model,
+        process.env,
+        Date.now(),
+        allowCooledFallback,
+      );
+      for (const apiKey of geminiKeys) {
+        const ai = createGeminiClient(apiKey);
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: prepared.mimeType,
+                    data: prepared.base64,
+                  },
                 },
-              },
-              {
-                text: 'Transcribe the Uzbek speech in this audio in Uzbek Latin script only. Return empty string if silence or noise.',
-              },
-            ],
-          },
-          config: {
-            systemInstruction: UZBEK_STT_SYSTEM_INSTRUCTION,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          },
-        });
-        sharedKeyPool.markModelHealthy('gemini', model, apiKey);
-        const visibleText = extractVisibleModelText(
-          response.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined,
-          response.text,
-        );
-        return cleanUzbekTranscript(visibleText);
-      } catch (err) {
-        lastError = err;
-        const info = classifyUpstreamFailure(err);
-        if (info.status === 400) {
-          throw err;
-        }
-        if (info.keyInvalid) {
-          sharedKeyPool.markFailed('gemini', apiKey, info.cooldownMs);
-        } else if (info.shouldRotateKey) {
-          sharedKeyPool.markModelFailed('gemini', model, apiKey, info.cooldownMs);
+                {
+                  text: 'Transcribe the Uzbek speech in this audio in Uzbek Latin script only. Return empty string if silence or noise.',
+                },
+              ],
+            },
+            config: {
+              systemInstruction: UZBEK_STT_SYSTEM_INSTRUCTION,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            },
+          });
+          sharedKeyPool.markModelHealthy('gemini', model, apiKey);
+          const visibleText = extractVisibleModelText(
+            response.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined,
+            response.text,
+          );
+          return cleanUzbekTranscript(visibleText);
+        } catch (err) {
+          lastError = err;
+          const info = classifyUpstreamFailure(err);
+          if (info.locationUnsupported) {
+            geminiLocationBlockedUntil = Date.now() + info.cooldownMs;
+            break geminiSttLoop;
+          }
+          if (info.status === 400) {
+            throw err;
+          }
+          if (info.keyInvalid) {
+            sharedKeyPool.markFailed('gemini', apiKey, info.cooldownMs);
+          } else if (info.shouldRotateKey) {
+            sharedKeyPool.markModelFailed('gemini', model, apiKey, info.cooldownMs);
+          }
         }
       }
     }
@@ -1282,67 +1330,73 @@ export async function synthesizeJarvisSpeech(
       : [GEMINI_TTS_PRIMARY_MODEL, GEMINI_TTS_FALLBACK_MODEL];
   const allowCooledFallback = !hasBackupProvidersReady();
 
-  for (const model of ttsModels) {
-    const geminiKeys = sharedKeyPool.getAvailableKeysForModel(
-      'gemini',
-      model,
-      process.env,
-      Date.now(),
-      allowCooledFallback,
-    );
-    for (const apiKey of geminiKeys) {
-      const ai = createGeminiClient(apiKey);
-      try {
-        const response = await ai.models.generateContent({
-          model,
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: speechText,
-                  speechMetadata: {
-                    style:
-                      'Calm, composed, loyal, authoritative male J.A.R.V.I.S. assistant speaking pure natural Uzbek (O‘zbek tili) with native Uzbek pronunciation',
+  if (!(isGeminiLocationTemporarilyBlocked() && hasBackupProvidersReady())) {
+    geminiTtsLoop: for (const model of ttsModels) {
+      const geminiKeys = sharedKeyPool.getAvailableKeysForModel(
+        'gemini',
+        model,
+        process.env,
+        Date.now(),
+        allowCooledFallback,
+      );
+      for (const apiKey of geminiKeys) {
+        const ai = createGeminiClient(apiKey);
+        try {
+          const response = await ai.models.generateContent({
+            model,
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: speechText,
+                    speechMetadata: {
+                      style:
+                        'Calm, composed, loyal, authoritative male J.A.R.V.I.S. assistant speaking pure natural Uzbek (O‘zbek tili) with native Uzbek pronunciation',
+                    },
                   },
+                ],
+              },
+            ],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName: 'Charon' },
                 },
-              ],
-            },
-          ],
-          config: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: 'Charon' },
               },
             },
-          },
-        });
+          });
 
-        const parts = response.candidates?.[0]?.content?.parts || [];
-        const audioPart = parts.find((part) => Boolean(part.inlineData?.data));
-        const audioBase64 = audioPart?.inlineData?.data;
-        if (!audioBase64) {
-          throw new Error('J.A.R.V.I.S. ovoz sintezidan audio ma‘lumot qaytmadi.');
-        }
+          const parts = response.candidates?.[0]?.content?.parts || [];
+          const audioPart = parts.find((part) => Boolean(part.inlineData?.data));
+          const audioBase64 = audioPart?.inlineData?.data;
+          if (!audioBase64) {
+            throw new Error('J.A.R.V.I.S. ovoz sintezidan audio ma‘lumot qaytmadi.');
+          }
 
-        sharedKeyPool.markModelHealthy('gemini', model, apiKey);
-        return {
-          audioBase64,
-          mimeType: audioPart?.inlineData?.mimeType || 'audio/wav',
-        };
-      } catch (err) {
-        lastError = err;
-        const info = classifyUpstreamFailure(err);
-        if (info.status === 400) {
-          throw err;
-        }
-        if (info.keyInvalid) {
-          sharedKeyPool.markFailed('gemini', apiKey, info.cooldownMs);
-        } else if (info.shouldRotateKey) {
-          sharedKeyPool.markModelFailed('gemini', model, apiKey, info.cooldownMs);
-          if (model === GEMINI_TTS_PRIMARY_MODEL && (info.status === 503 || info.status === 429)) {
-            ttsPrimaryCooldownUntil = Date.now() + 30_000;
+          sharedKeyPool.markModelHealthy('gemini', model, apiKey);
+          return {
+            audioBase64,
+            mimeType: audioPart?.inlineData?.mimeType || 'audio/wav',
+          };
+        } catch (err) {
+          lastError = err;
+          const info = classifyUpstreamFailure(err);
+          if (info.locationUnsupported) {
+            geminiLocationBlockedUntil = Date.now() + info.cooldownMs;
+            break geminiTtsLoop;
+          }
+          if (info.status === 400) {
+            throw err;
+          }
+          if (info.keyInvalid) {
+            sharedKeyPool.markFailed('gemini', apiKey, info.cooldownMs);
+          } else if (info.shouldRotateKey) {
+            sharedKeyPool.markModelFailed('gemini', model, apiKey, info.cooldownMs);
+            if (model === GEMINI_TTS_PRIMARY_MODEL && (info.status === 503 || info.status === 429)) {
+              ttsPrimaryCooldownUntil = Date.now() + 30_000;
+            }
           }
         }
       }

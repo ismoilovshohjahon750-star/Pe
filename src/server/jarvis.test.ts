@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getMcpToolManifest } from './mcp.ts';
+import { sharedKeyPool } from './aiProviders.ts';
 import {
   buildGeminiContents,
   buildJarvisSystemInstruction,
@@ -8,12 +9,17 @@ import {
   extractJarvisReplyText,
   formatGeminiError,
   guardEmptyExecutionReply,
+  isGeminiLocationTemporarilyBlocked,
   isLikelyActionRequest,
   looksLikeCompletedClaim,
   normalizeAudioMimeType,
   pruneOldScreenshots,
+  resetGeminiLocationBlock,
+  runJarvisChat,
   scaleNormalizedPoint,
   stripBase64DataUrl,
+  synthesizeJarvisSpeech,
+  transcribeJarvisAudio,
 } from './jarvis.ts';
 
 test('J.A.R.V.I.S. exposes every MCP tool with matching schema declarations', () => {
@@ -165,5 +171,125 @@ test('guardEmptyExecutionReply prevents hallucinated Bajarildi when no tools ran
   );
 
   assert.equal(extractJarvisReplyText([], '', false), '');
+});
+
+test('formatGeminiError explains User location is not supported clearly with Render US region and fallback hints', () => {
+  const geoJson = formatGeminiError(
+    Object.assign(
+      new Error(
+        '{"error":{"code":400,"message":"User location is not supported for the API use.","status":"FAILED_PRECONDITION"}}',
+      ),
+      { status: 400 },
+    ),
+  );
+  assert.equal(geoJson.status, 400);
+  assert.ok(geoJson.message.includes('User location is not supported'));
+  assert.ok(geoJson.message.includes('Oregon'));
+  assert.ok(geoJson.message.includes('Groq'));
+  assert.ok(geoJson.message.includes('OpenRouter'));
+
+  const geoPlain = formatGeminiError({
+    status: 400,
+    message: 'User location is not supported for the API use.',
+  });
+  assert.equal(geoPlain.status, 400);
+  assert.ok(geoPlain.message.includes('qo‘llab-quvvatlanmaydi'));
+});
+
+test('runJarvisChat, transcribeJarvisAudio, and synthesizeJarvisSpeech failover to Groq when Gemini blocks location', async () => {
+  const origFetch = globalThis.fetch;
+  const origGemini = process.env.GEMINI_API_KEY;
+  const origGeminiPlural = process.env.GEMINI_API_KEYS;
+  const origGroq = process.env.GROQ_API_KEY;
+  const origOpenRouter = process.env.OPENROUTER_API_KEY;
+
+  sharedKeyPool.clear();
+  resetGeminiLocationBlock();
+  process.env.GEMINI_API_KEY = 'AIzaTestLocationBlockedKey123456';
+  delete process.env.GEMINI_API_KEYS;
+  process.env.GROQ_API_KEY = 'gsk_test_fallback_key_123456';
+  delete process.env.OPENROUTER_API_KEY;
+
+  let geminiCalls = 0;
+  let groqChatCalls = 0;
+  let groqSttCalls = 0;
+  let groqTtsCalls = 0;
+
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+
+    if (url.includes('generativelanguage.googleapis.com')) {
+      geminiCalls += 1;
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 400,
+            message: 'User location is not supported for the API use.',
+            status: 'FAILED_PRECONDITION',
+          },
+        }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (url === 'https://api.groq.com/openai/v1/chat/completions') {
+      groqChatCalls += 1;
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'Salom, Janob! Zaxira tizim orqali ishlayapman.' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    if (url === 'https://api.groq.com/openai/v1/audio/transcriptions') {
+      groqSttCalls += 1;
+      return new Response(JSON.stringify({ text: 'Salom Jarvis' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    if (url === 'https://api.groq.com/openai/v1/audio/speech') {
+      groqTtsCalls += 1;
+      return new Response(new Uint8Array(64), {
+        status: 200,
+        headers: { 'Content-Type': 'audio/wav' },
+      });
+    }
+
+    throw new Error(`Unexpected fetch URL in test: ${url}`);
+  }) as typeof fetch;
+
+  try {
+    const chatRes = await runJarvisChat('Salom', []);
+    assert.equal(chatRes.reply, 'Salom, Janob! Zaxira tizim orqali ishlayapman.');
+    assert.equal(geminiCalls, 1);
+    assert.equal(groqChatCalls, 1);
+    assert.equal(isGeminiLocationTemporarilyBlocked(), true);
+
+    // Subsequent STT and TTS should immediately route to Groq without hitting blocked Gemini again
+    const sttRes = await transcribeJarvisAudio('AAAA', 'audio/wav');
+    assert.equal(sttRes, 'Salom Jarvis');
+    assert.equal(groqSttCalls, 1);
+
+    const ttsRes = await synthesizeJarvisSpeech('Salom, Janob');
+    assert.equal(ttsRes.mimeType, 'audio/wav');
+    assert.ok(ttsRes.audioBase64.length > 0);
+    assert.equal(groqTtsCalls, 1);
+    assert.equal(geminiCalls, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+    sharedKeyPool.clear();
+    resetGeminiLocationBlock();
+    if (origGemini !== undefined) process.env.GEMINI_API_KEY = origGemini;
+    else delete process.env.GEMINI_API_KEY;
+    if (origGeminiPlural !== undefined) process.env.GEMINI_API_KEYS = origGeminiPlural;
+    else delete process.env.GEMINI_API_KEYS;
+    if (origGroq !== undefined) process.env.GROQ_API_KEY = origGroq;
+    else delete process.env.GROQ_API_KEY;
+    if (origOpenRouter !== undefined) process.env.OPENROUTER_API_KEY = origOpenRouter;
+    else delete process.env.OPENROUTER_API_KEY;
+  }
 });
 
