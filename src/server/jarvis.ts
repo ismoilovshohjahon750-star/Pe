@@ -56,18 +56,18 @@ function createGeminiClient(apiKey: string): GoogleGenAI {
   });
 }
 
-function getOrderedKeysForAttempt(provider: AiProvider): string[] {
+export function getOrderedKeysForAttempt(provider: AiProvider): string[] {
   return sharedKeyPool.getAvailableKeys(provider);
 }
 
-function hasBackupProvidersReady(): boolean {
+export function hasBackupProvidersReady(): boolean {
   return (
     sharedKeyPool.getAvailableKeys('groq').length > 0 ||
     sharedKeyPool.getAvailableKeys('openrouter').length > 0
   );
 }
 
-function hasAnyAiProviderKey(): boolean {
+export function hasAnyAiProviderKey(): boolean {
   return (
     sharedKeyPool.getAllKeys('gemini').length > 0 ||
     sharedKeyPool.getAllKeys('groq').length > 0 ||
@@ -191,7 +191,7 @@ export function resetGeminiLocationBlock(): void {
   geminiLocationBlockedUntil = 0;
 }
 
-async function generateGeminiWithKeyRotation(params: {
+export async function generateGeminiWithKeyRotation(params: {
   contents: Content[];
   systemInstruction: string;
   toolDeclarations?: FunctionDeclaration[];
@@ -200,6 +200,7 @@ async function generateGeminiWithKeyRotation(params: {
       mode: FunctionCallingConfigMode;
     };
   };
+  responseMimeType?: string;
 }) {
   if (isGeminiLocationTemporarilyBlocked() && hasBackupProvidersReady()) {
     throw Object.assign(new Error('User location is not supported for the API use.'), { status: 400 });
@@ -232,6 +233,7 @@ async function generateGeminiWithKeyRotation(params: {
           config: {
             systemInstruction: params.systemInstruction,
             thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
             ...(params.toolDeclarations
               ? { tools: [{ functionDeclarations: params.toolDeclarations }] }
               : {}),
@@ -444,12 +446,12 @@ export function buildGeminiContents(
   return contents;
 }
 
-interface ExecutedDesktopResult {
+export interface ExecutedDesktopResult {
   responsePayload: { ok: boolean; output: string };
   images: Array<{ data: string; mimeType: string }>;
 }
 
-async function executeDesktopTool(
+export async function executeDesktopTool(
   name: string,
   args: Record<string, unknown>,
   screenWidth: number,
@@ -676,6 +678,13 @@ async function postOpenAiCompatible(
   }
 }
 
+export type ToolExecutionCallback = (info: {
+  name: string;
+  args: Record<string, unknown>;
+  result?: ExecutedDesktopResult;
+  error?: string;
+}) => void;
+
 async function runOpenAiProviderChat(
   provider: 'groq' | 'openrouter',
   params: {
@@ -687,7 +696,12 @@ async function runOpenAiProviderChat(
     screenW: number;
     screenH: number;
     executedTools: string[];
+    maxToolSteps?: number;
+    maxTokens?: number;
+    skipActionGuard?: boolean;
+    signal?: AbortSignal;
     onEvent?: (event: JarvisStreamEvent) => void;
+    onToolExecuted?: ToolExecutionCallback;
   },
 ): Promise<{ reply: string; executedTools: string[] }> {
   const keys = getOrderedKeysForAttempt(provider);
@@ -695,6 +709,8 @@ async function runOpenAiProviderChat(
     throw Object.assign(new Error(`${provider} kaliti topilmadi`), { status: 503 });
   }
 
+  const maxSteps = params.maxToolSteps ?? MAX_TOOL_STEPS;
+  const maxTokens = params.maxTokens ?? 512;
   const models = provider === 'groq' ? GROQ_CHAT_MODELS : OPENROUTER_CHAT_MODELS;
   const openAiTools = buildOpenAiTools(params.toolDeclarations);
   const messages: Array<Record<string, unknown>> = [
@@ -730,15 +746,23 @@ async function runOpenAiProviderChat(
   ) => {
     let lastErr: unknown;
     for (const apiKey of keys) {
+      if (params.signal?.aborted) throw new Error('Vazifa bekor qilindi.');
       if (!sharedKeyPool.getAvailableKeys(provider).includes(apiKey)) continue;
       for (const model of models) {
+        if (params.signal?.aborted) throw new Error('Vazifa bekor qilindi.');
         try {
-          const res = await postOpenAiCompatible(provider, apiKey, '/chat/completions', {
-            model,
-            messages: msgs,
-            ...(includeTools ? { tools: openAiTools, tool_choice: toolChoice } : {}),
-            max_tokens: 512,
-          });
+          const res = await postOpenAiCompatible(
+            provider,
+            apiKey,
+            '/chat/completions',
+            {
+              model,
+              messages: msgs,
+              ...(includeTools ? { tools: openAiTools, tool_choice: toolChoice } : {}),
+              max_tokens: maxTokens,
+            },
+            35000,
+          );
           const data = (await res.json()) as OpenAiChatResponse;
           if (!res.ok) {
             throw Object.assign(
@@ -765,7 +789,7 @@ async function runOpenAiProviderChat(
   let completion = await requestCompletion(messages, true, 'auto');
 
   const firstMsg = completion.choices?.[0]?.message;
-  if (!firstMsg?.tool_calls || firstMsg.tool_calls.length === 0) {
+  if (!params.skipActionGuard && (!firstMsg?.tool_calls || firstMsg.tool_calls.length === 0)) {
     const draftText = extractVisibleModelText(undefined, firstMsg?.content || '');
     if (isLikelyActionRequest(params.message) || looksLikeCompletedClaim(draftText)) {
       const retryMessages: Array<Record<string, unknown>> = [
@@ -789,7 +813,8 @@ async function runOpenAiProviderChat(
     }
   }
 
-  for (let step = 0; step < MAX_TOOL_STEPS; step += 1) {
+  for (let step = 0; step < maxSteps; step += 1) {
+    if (params.signal?.aborted) throw new Error('Vazifa bekor qilindi.');
     const assistantMsg = completion.choices?.[0]?.message;
     const toolCalls = assistantMsg?.tool_calls;
     if (!toolCalls || toolCalls.length === 0) {
@@ -799,7 +824,9 @@ async function runOpenAiProviderChat(
         params.executedTools.length > 0,
       );
       return {
-        reply: guardEmptyExecutionReply(rawReply, toolOutcomes, params.message),
+        reply: params.skipActionGuard
+          ? rawReply
+          : guardEmptyExecutionReply(rawReply, toolOutcomes, params.message),
         executedTools: params.executedTools,
       };
     }
@@ -810,6 +837,7 @@ async function runOpenAiProviderChat(
       tool_calls: toolCalls,
     });
 
+    const stepImages: Array<{ data: string; mimeType: string }> = [];
     for (const call of toolCalls) {
       const toolName = call.function?.name || '';
       let parsedArgs: Record<string, unknown> = {};
@@ -829,6 +857,10 @@ async function runOpenAiProviderChat(
           ...(ok ? {} : { error: execRes.responsePayload.output }),
         });
         params.onEvent?.({ type: 'tool_done', tool: toolName, ok });
+        params.onToolExecuted?.({ name: toolName, args: parsedArgs, result: execRes });
+        if (execRes.images.length > 0) {
+          stepImages.push(...execRes.images);
+        }
         messages.push({
           role: 'tool',
           tool_call_id: call.id,
@@ -838,6 +870,7 @@ async function runOpenAiProviderChat(
         const errMsg = (err as Error).message;
         toolOutcomes.push({ name: toolName, ok: false, error: errMsg });
         params.onEvent?.({ type: 'tool_done', tool: toolName, ok: false });
+        params.onToolExecuted?.({ name: toolName, args: parsedArgs, error: errMsg });
         messages.push({
           role: 'tool',
           tool_call_id: call.id,
@@ -846,7 +879,23 @@ async function runOpenAiProviderChat(
       }
     }
 
-    completion = await requestCompletion(messages, step < MAX_TOOL_STEPS - 1, 'auto');
+    if (supportsVisionDefault && stepImages.length > 0) {
+      const latestImg = stepImages[stepImages.length - 1];
+      messages.push({
+        role: 'user',
+        content: [
+          { type: 'text', text: 'Ekran skrinshoti (hozirgi holat):' },
+          {
+            type: 'image_url',
+            image_url: {
+              url: `data:${latestImg.mimeType || 'image/jpeg'};base64,${stripBase64DataUrl(latestImg.data)}`,
+            },
+          },
+        ],
+      });
+    }
+
+    completion = await requestCompletion(messages, step < maxSteps - 1, 'auto');
   }
 
   const finalRawReply = extractJarvisReplyText(
@@ -855,9 +904,291 @@ async function runOpenAiProviderChat(
     params.executedTools.length > 0,
   );
   return {
-    reply: guardEmptyExecutionReply(finalRawReply, toolOutcomes, params.message),
+    reply: params.skipActionGuard
+      ? finalRawReply
+      : guardEmptyExecutionReply(finalRawReply, toolOutcomes, params.message),
     executedTools: params.executedTools,
   };
+}
+
+export function getActiveScreenEnvironment() {
+  const target = realWin10Bridge.getExecutionTarget();
+  const realStatus = realWin10Bridge.getStatus();
+  const activeFrame =
+    target === 'real-win10' && realStatus.connected
+      ? realWin10Bridge.getLatestFrame()
+      : realLinuxDesktop.getLatestFrame();
+
+  const screenW =
+    target === 'real-win10' && realStatus.connected ? realStatus.screenWidth || 1920 : 1280;
+  const screenH =
+    target === 'real-win10' && realStatus.connected ? realStatus.screenHeight || 1080 : 720;
+  const screenInfo =
+    target === 'real-win10' && realStatus.connected
+      ? `Real Windows 10 Pro PC (${realStatus.hostname || 'PC'}, OS: ${realStatus.osVersion}, User: ${realStatus.username}, Status: ${realStatus.locked ? 'LOCKED (Winlogon lock screen)' : 'UNLOCKED'}, Desktop: ${realStatus.desktopName || 'Default'}, Resolution: ${screenW}x${screenH}). Siz ushbu real PC ni to'liq boshqara olasiz.`
+      : `Debian GNU/Linux 12 X11 desktop (${screenW}x${screenH}, DISPLAY=:99, Node.js, bash, Chromium).`;
+
+  return { target, realStatus, activeFrame, screenW, screenH, screenInfo };
+}
+
+function parseJsonObjectLoose<T>(rawText: string): T {
+  const cleaned = String(rawText || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  const jsonSlice = start !== -1 && end > start ? cleaned.slice(start, end + 1) : cleaned;
+  return JSON.parse(jsonSlice) as T;
+}
+
+export async function generateStructuredJsonWithFailover<T>(params: {
+  systemInstruction: string;
+  prompt: string;
+  image?: { data: string; mimeType?: string } | null;
+}): Promise<T> {
+  if (!hasAnyAiProviderKey()) {
+    throw new Error(
+      'GEMINI_API_KEY sozlanmagan. Iltimos, Settings > Secrets yoki .env orqali Gemini, Groq yoki OpenRouter API kalitini kiriting.',
+    );
+  }
+
+  let lastError: unknown;
+
+  if (
+    getOrderedKeysForAttempt('gemini').length > 0 &&
+    !(isGeminiLocationTemporarilyBlocked() && hasBackupProvidersReady())
+  ) {
+    try {
+      const parts: Part[] = [{ text: params.prompt }];
+      if (params.image?.data) {
+        parts.push({
+          inlineData: {
+            mimeType: params.image.mimeType || 'image/jpeg',
+            data: stripBase64DataUrl(params.image.data),
+          },
+        });
+      }
+      const res = await generateGeminiWithKeyRotation({
+        contents: [{ role: 'user', parts }],
+        systemInstruction: params.systemInstruction,
+        responseMimeType: 'application/json',
+      });
+      const text = extractVisibleModelText(
+        res.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined,
+        res.text,
+      );
+      return parseJsonObjectLoose<T>(text);
+    } catch (err) {
+      lastError = err;
+      const info = classifyUpstreamFailure(err);
+      if (info.status === 400 && !info.locationUnsupported) {
+        throw err;
+      }
+    }
+  }
+
+  for (const fallbackProvider of ['openrouter', 'groq'] as const) {
+    const keys = getOrderedKeysForAttempt(fallbackProvider);
+    if (keys.length === 0) continue;
+
+    const models =
+      fallbackProvider === 'openrouter'
+        ? OPENROUTER_CHAT_MODELS
+        : params.image?.data
+          ? ['meta-llama/llama-4-scout-17b-16e-instruct', 'llama-3.3-70b-versatile']
+          : GROQ_CHAT_MODELS;
+
+    for (const apiKey of keys) {
+      for (const model of models) {
+        try {
+          const canSendImage =
+            Boolean(params.image?.data) &&
+            (fallbackProvider === 'openrouter' || model.includes('llama-4-scout'));
+          const userContent = canSendImage
+            ? [
+                { type: 'text', text: `${params.prompt}\n\nRespond with valid JSON only.` },
+                {
+                  type: 'image_url',
+                  image_url: {
+                    url: `data:${params.image?.mimeType || 'image/jpeg'};base64,${stripBase64DataUrl(params.image?.data || '')}`,
+                  },
+                },
+              ]
+            : `${params.prompt}\n\nRespond with valid JSON only.`;
+
+          const res = await postOpenAiCompatible(
+            fallbackProvider,
+            apiKey,
+            '/chat/completions',
+            {
+              model,
+              messages: [
+                { role: 'system', content: params.systemInstruction },
+                { role: 'user', content: userContent },
+              ],
+              response_format: { type: 'json_object' },
+              max_tokens: 1024,
+            },
+            25000,
+          );
+          const data = (await res.json()) as OpenAiChatResponse;
+          if (!res.ok) {
+            throw Object.assign(
+              new Error(data?.error?.message || `${fallbackProvider} HTTP ${res.status}`),
+              { status: res.status },
+            );
+          }
+          sharedKeyPool.markHealthy(fallbackProvider, apiKey);
+          return parseJsonObjectLoose<T>(data.choices?.[0]?.message?.content || '{}');
+        } catch (err) {
+          lastError = err;
+          const info = classifyUpstreamFailure(err);
+          if (info.shouldRotateKey) {
+            sharedKeyPool.markFailed(fallbackProvider, apiKey, info.cooldownMs);
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  throw lastError || new Error('JSON javob olishda AI provayderlar javob bermadi.');
+}
+
+export async function runJarvisAgentRound(params: {
+  prompt: string;
+  systemInstruction: string;
+  activeFrame?: { data: string; mimeType?: string } | null;
+  screenW: number;
+  screenH: number;
+  maxToolSteps?: number;
+  signal?: AbortSignal;
+  onEvent?: (event: JarvisStreamEvent) => void;
+  onToolExecuted?: ToolExecutionCallback;
+}): Promise<{ reply: string; executedTools: string[] }> {
+  if (!hasAnyAiProviderKey()) {
+    throw new Error(
+      'GEMINI_API_KEY sozlanmagan. Iltimos, Settings > Secrets yoki .env orqali Gemini, Groq yoki OpenRouter API kalitini kiriting.',
+    );
+  }
+
+  const maxSteps = params.maxToolSteps ?? 22;
+  const toolDeclarations = buildJarvisToolDeclarations();
+  const contents = buildGeminiContents([], params.prompt, params.activeFrame);
+  const executedTools: string[] = [];
+  let lastError: unknown;
+
+  if (
+    getOrderedKeysForAttempt('gemini').length > 0 &&
+    !(isGeminiLocationTemporarilyBlocked() && hasBackupProvidersReady())
+  ) {
+    try {
+      let response = await generateGeminiWithKeyRotation({
+        contents,
+        systemInstruction: params.systemInstruction,
+        toolDeclarations,
+      });
+
+      for (let step = 0; step < maxSteps; step += 1) {
+        if (params.signal?.aborted) throw new Error('Vazifa bekor qilindi.');
+        const calls = response.functionCalls;
+        if (!calls || calls.length === 0) break;
+
+        const modelContent = response.candidates?.[0]?.content;
+        if (modelContent) {
+          contents.push(modelContent);
+        }
+
+        const responseParts: Part[] = [];
+        for (const call of calls) {
+          const toolName = call.name || '';
+          const toolArgs = (call.args || {}) as Record<string, unknown>;
+          executedTools.push(toolName);
+          params.onEvent?.({ type: 'tool_start', tool: toolName });
+          try {
+            const execRes = await executeDesktopTool(toolName, toolArgs, params.screenW, params.screenH);
+            const ok = Boolean(execRes.responsePayload.ok);
+            params.onEvent?.({ type: 'tool_done', tool: toolName, ok });
+            params.onToolExecuted?.({ name: toolName, args: toolArgs, result: execRes });
+            responseParts.push({
+              functionResponse: {
+                ...(call.id ? { id: call.id } : {}),
+                name: toolName,
+                response: execRes.responsePayload,
+              },
+            });
+            for (const img of execRes.images) {
+              responseParts.push({
+                inlineData: {
+                  mimeType: img.mimeType,
+                  data: img.data,
+                },
+              });
+            }
+          } catch (err) {
+            const errMsg = (err as Error).message;
+            params.onEvent?.({ type: 'tool_done', tool: toolName, ok: false });
+            params.onToolExecuted?.({ name: toolName, args: toolArgs, error: errMsg });
+            responseParts.push({
+              functionResponse: {
+                ...(call.id ? { id: call.id } : {}),
+                name: toolName,
+                response: { ok: false, error: errMsg },
+              },
+            });
+          }
+        }
+
+        contents.push({ role: 'user', parts: responseParts });
+        response = await generateGeminiWithKeyRotation({
+          contents,
+          systemInstruction: params.systemInstruction,
+          toolDeclarations: step === maxSteps - 1 ? undefined : toolDeclarations,
+        });
+      }
+
+      const rawReply = extractJarvisReplyText(
+        response.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined,
+        response.text,
+        executedTools.length > 0,
+      );
+      return { reply: rawReply, executedTools };
+    } catch (err) {
+      lastError = err;
+      const info = classifyUpstreamFailure(err);
+      if (info.status === 400 && !info.locationUnsupported) {
+        throw err;
+      }
+    }
+  }
+
+  for (const fallbackProvider of ['openrouter', 'groq'] as const) {
+    if (getOrderedKeysForAttempt(fallbackProvider).length === 0) continue;
+    try {
+      return await runOpenAiProviderChat(fallbackProvider, {
+        message: params.prompt,
+        history: [],
+        activeFrame: params.activeFrame,
+        systemInstruction: params.systemInstruction,
+        toolDeclarations,
+        screenW: params.screenW,
+        screenH: params.screenH,
+        executedTools: [],
+        maxToolSteps: maxSteps,
+        maxTokens: 4096,
+        skipActionGuard: true,
+        signal: params.signal,
+        onEvent: params.onEvent,
+        onToolExecuted: params.onToolExecuted,
+      });
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw lastError || new Error('Barcha AI API provayderlari band yoki limiti tugagan.');
 }
 
 export async function runJarvisChat(

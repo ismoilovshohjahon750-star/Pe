@@ -33,6 +33,7 @@ import {
   transcribeJarvisAudio,
   type JarvisChatMessage,
 } from './src/server/jarvis.ts';
+import { defaultTaskManager } from './src/server/jarvisTask.ts';
 import { getSettingsKeys, saveSettingsKeys } from './src/server/settingsManager.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -386,6 +387,139 @@ async function startServer() {
       }
       const result = await synthesizeJarvisSpeech(text);
       res.json(result);
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.get('/api/jarvis/task/:id', (req, res) => {
+    const task = defaultTaskManager.getTask(String(req.params.id || ''));
+    if (!task) {
+      res.status(404).json({ error: 'Vazifa sessiyasi topilmadi.' });
+      return;
+    }
+    res.json({ task });
+  });
+
+  app.post('/api/jarvis/task/start', async (req, res) => {
+    const goal = String(req.body?.goal || '').trim();
+    if (!goal) {
+      res.status(400).json({ error: 'Vazifa matni bo‘sh bo‘lmasligi kerak.' });
+      return;
+    }
+
+    const wantsStream =
+      req.body?.stream === true ||
+      String(req.headers.accept || '').includes('text/event-stream');
+
+    if (wantsStream) {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+      });
+      res.flushHeaders?.();
+      res.write(': connected\n\n');
+      const heartbeat = setInterval(() => {
+        if (!res.writableEnded) res.write(': ping\n\n');
+      }, 12000);
+      const sendSse = (event: string, data: unknown) => {
+        if (!res.writableEnded) {
+          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        }
+      };
+
+      try {
+        const task = await defaultTaskManager.startTask(goal, (ev) => {
+          sendSse(ev.type, ev);
+        });
+        sendSse('done', { task });
+      } catch (err) {
+        const formatted = formatGeminiError(err);
+        sendSse('error', { status: formatted.status, error: formatted.message });
+      } finally {
+        clearInterval(heartbeat);
+        if (!res.writableEnded) {
+          res.end();
+        }
+      }
+      return;
+    }
+
+    try {
+      const task = await defaultTaskManager.startTask(goal);
+      res.json({ task });
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.post('/api/jarvis/task/respond', async (req, res) => {
+    const taskId = String(req.body?.taskId || '').trim();
+    const action = req.body?.action as
+      | 'answer_clarification'
+      | 'approve'
+      | 'revise'
+      | 'reverify'
+      | 'cancel';
+    if (!taskId || !action) {
+      res.status(400).json({ error: 'taskId va action majburiy.' });
+      return;
+    }
+
+    const payload = {
+      action,
+      answers:
+        req.body?.answers && typeof req.body.answers === 'object'
+          ? (req.body.answers as Record<string, string>)
+          : undefined,
+      notes: typeof req.body?.notes === 'string' ? req.body.notes : undefined,
+      feedback: typeof req.body?.feedback === 'string' ? req.body.feedback : undefined,
+    };
+
+    const wantsStream =
+      req.body?.stream === true ||
+      String(req.headers.accept || '').includes('text/event-stream');
+
+    if (wantsStream) {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+      });
+      res.flushHeaders?.();
+      res.write(': connected\n\n');
+      const heartbeat = setInterval(() => {
+        if (!res.writableEnded) res.write(': ping\n\n');
+      }, 12000);
+      const sendSse = (event: string, data: unknown) => {
+        if (!res.writableEnded) {
+          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        }
+      };
+
+      try {
+        const task = await defaultTaskManager.respondTask(taskId, payload, (ev) => {
+          sendSse(ev.type, ev);
+        });
+        sendSse('done', { task });
+      } catch (err) {
+        const formatted = formatGeminiError(err);
+        sendSse('error', { status: formatted.status, error: formatted.message });
+      } finally {
+        clearInterval(heartbeat);
+        if (!res.writableEnded) {
+          res.end();
+        }
+      }
+      return;
+    }
+
+    try {
+      const task = await defaultTaskManager.respondTask(taskId, payload);
+      res.json({ task });
     } catch (err) {
       const formatted = formatGeminiError(err);
       res.status(formatted.status).json({ error: formatted.message });

@@ -1,0 +1,156 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createInitialRealAgentStatus } from '../desktop/bridge.ts';
+import type { JarvisTaskStreamEvent } from '../desktop/taskTypes.ts';
+import { createTaskManager, shouldRequireClarification } from './jarvisTask.ts';
+
+test('shouldRequireClarification identifies vague website prompts vs detailed specifications', () => {
+  assert.equal(shouldRequireClarification('men web site qil'), true);
+  assert.equal(shouldRequireClarification('sayt yasab ber'), true);
+  assert.equal(
+    shouldRequireClarification(
+      'Lazzat Restoran uchun to‘q rang (dark theme) landing sayt yarat, menyu bo‘limi, narxlar, buyurtma formasi va Node.js API port 3255 da ishlasin',
+    ),
+    false,
+  );
+});
+
+test('Autonomous task clarifies goal, builds in Node.js, enforces post-edit screenshot, self-corrects, and awaits approval on every change', async () => {
+  let evalCallCount = 0;
+  let roundCallCount = 0;
+  let forcedScreenshotCount = 0;
+
+  const manager = createTaskManager({
+    hasKeys: () => true,
+    getScreenEnv: () => ({
+      target: 'linux',
+      realStatus: createInitialRealAgentStatus(),
+      activeFrame: null,
+      screenW: 1280,
+      screenH: 720,
+      screenInfo: 'Debian GNU/Linux 12 X11 desktop (1280x720)',
+    }),
+    generateJson: async ({ systemInstruction }) => {
+      if (systemInstruction.includes('aniqlashtiruvchi savollar')) {
+        return {
+          needsClarification: true,
+          summary: 'Sayt turini aniqlashtiraylik, Janob.',
+          questions: [
+            {
+              id: 'site_type',
+              question: 'Qanday veb-sayt kerak?',
+              options: ['Kafe sayti', 'Portfolio'],
+            },
+          ],
+        } as never;
+      }
+
+      evalCallCount += 1;
+      if (evalCallCount === 1) {
+        return {
+          passed: false,
+          summary: 'Sarlavha kontrasti past, rangini yaxshilash kerak.',
+          visualChecks: ['Server 200 OK berdi'],
+          issuesFound: ['Hero sarlavha kontrastini oshirish kerak'],
+        } as never;
+      }
+
+      return {
+        passed: true,
+        summary: 'Sayt brauzerda to‘liq va chiroyli aks etdi.',
+        visualChecks: ['Navbar ko‘rinmoqda', 'Hero bo‘limi aniq'],
+        issuesFound: [],
+      } as never;
+    },
+    runAgentRound: async ({ onToolExecuted }) => {
+      roundCallCount += 1;
+      onToolExecuted?.({
+        name: 'file_write',
+        args: { path: '/root/Projects/cafe/server.mjs', content: '// node server' },
+        result: { responsePayload: { ok: true, output: 'wrote' }, images: [] },
+      });
+      onToolExecuted?.({
+        name: 'run_bash',
+        args: { command: 'node /root/Projects/cafe/server.mjs', background: true },
+        result: {
+          responsePayload: { ok: true, output: 'Listening on http://127.0.0.1:3255' },
+          images: [],
+        },
+      });
+      onToolExecuted?.({
+        name: 'browser_navigate',
+        args: { url: 'http://127.0.0.1:3255/' },
+        result: { responsePayload: { ok: true, output: 'Opened chromium' }, images: [] },
+      });
+
+      if (roundCallCount >= 2) {
+        // Round 2 & revision take screenshot directly inside agent loop
+        onToolExecuted?.({
+          name: 'desktop_screenshot',
+          args: {},
+          result: {
+            responsePayload: { ok: true, output: 'Captured' },
+            images: [{ data: 'ROUND_SHOT_BASE64', mimeType: 'image/jpeg' }],
+          },
+        });
+      }
+      // Note: Round 1 deliberately omits desktop_screenshot to test mandatory post-edit proof guard!
+      return {
+        reply: `Raund #${roundCallCount} bajarildi va http://127.0.0.1:3255/ da ishga tushirildi.`,
+        executedTools: ['file_write', 'run_bash', 'browser_navigate'],
+      };
+    },
+    execTool: async (name) => {
+      if (name === 'desktop_screenshot') {
+        forcedScreenshotCount += 1;
+        return {
+          responsePayload: { ok: true, output: 'Captured screenshot' },
+          images: [{ data: `FORCED_SHOT_${forcedScreenshotCount}`, mimeType: 'image/jpeg' }],
+        };
+      }
+      return { responsePayload: { ok: true, output: 'ok' }, images: [] };
+    },
+  });
+
+  // 1. Vague prompt triggers clarification
+  const events1: JarvisTaskStreamEvent[] = [];
+  const started = await manager.startTask('men web site qil', (ev) => events1.push(ev));
+  assert.equal(started.phase, 'clarifying');
+  assert.equal(started.questions.length, 1);
+  assert.ok(events1.some((e) => e.type === 'clarification'));
+
+  // 2. Submitting answers triggers autonomous loop:
+  //    Round 1 omits screenshot -> proof guard captures FORCED_SHOT_1 -> eval fails ->
+  //    Round 2 auto-fixes & captures ROUND_SHOT_BASE64 -> eval passes -> awaiting_approval!
+  const afterClarify = await manager.respondTask(started.id, {
+    action: 'answer_clarification',
+    answers: { site_type: 'Kafe sayti' },
+    notes: 'To‘q tema bo‘lsin',
+  });
+
+  assert.equal(roundCallCount, 2);
+  assert.equal(forcedScreenshotCount, 1);
+  assert.equal(afterClarify.phase, 'awaiting_approval');
+  assert.equal(afterClarify.evaluation?.passed, true);
+  assert.equal(afterClarify.latestScreenshot?.data, 'ROUND_SHOT_BASE64');
+  assert.equal(afterClarify.previewUrl, 'http://127.0.0.1:3255/');
+  assert.ok(afterClarify.filesChanged.includes('/root/Projects/cafe/server.mjs'));
+
+  // 3. Reverify captures fresh screenshot and returns awaiting_approval
+  const afterReverify = await manager.respondTask(started.id, { action: 'reverify' });
+  assert.equal(afterReverify.phase, 'awaiting_approval');
+  assert.equal(afterReverify.latestScreenshot?.data, 'FORCED_SHOT_2');
+
+  // 4. Requesting a revision runs another code -> screenshot -> approval cycle
+  const afterRevise = await manager.respondTask(started.id, {
+    action: 'revise',
+    feedback: 'Menyu narxlarini kattaroq qil',
+  });
+  assert.equal(roundCallCount, 3);
+  assert.equal(afterRevise.phase, 'awaiting_approval');
+  assert.equal(afterRevise.latestScreenshot?.data, 'ROUND_SHOT_BASE64');
+
+  // 5. Final confirmation marks task completed
+  const completed = await manager.respondTask(started.id, { action: 'approve' });
+  assert.equal(completed.phase, 'completed');
+});
