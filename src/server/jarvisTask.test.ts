@@ -154,3 +154,78 @@ test('Autonomous task clarifies goal, builds in Node.js, enforces post-edit scre
   const completed = await manager.respondTask(started.id, { action: 'approve' });
   assert.equal(completed.phase, 'completed');
 });
+
+test('Autonomous task does not stop when 503 UNAVAILABLE occurs during execution or screenshot evaluation', async () => {
+  let agentCalls = 0;
+
+  const manager = createTaskManager({
+    hasKeys: () => true,
+    sleepMs: async () => {},
+    getScreenEnv: () => ({
+      target: 'linux',
+      realStatus: createInitialRealAgentStatus(),
+      activeFrame: null,
+      screenW: 1280,
+      screenH: 720,
+      screenInfo: 'Debian GNU/Linux 12 X11 desktop (1280x720)',
+    }),
+    generateJson: async ({ systemInstruction }) => {
+      if (systemInstruction.includes('aniqlashtiruvchi savollar')) {
+        return {
+          needsClarification: false,
+          summary: 'Tayyor.',
+          questions: [],
+        } as never;
+      }
+      throw Object.assign(
+        new Error(
+          '{"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}',
+        ),
+        { status: 503 },
+      );
+    },
+    runAgentRound: async ({ onToolExecuted }) => {
+      agentCalls += 1;
+      if (agentCalls === 1) {
+        onToolExecuted?.({
+          name: 'file_write',
+          args: { path: '/root/Projects/app/server.mjs', content: '// app' },
+          result: { responsePayload: { ok: true, output: 'wrote' }, images: [] },
+        });
+        throw new Error(
+          '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}',
+        );
+      }
+      onToolExecuted?.({
+        name: 'run_bash',
+        args: { command: 'node /root/Projects/app/server.mjs', background: true },
+        result: { responsePayload: { ok: true, output: 'http://127.0.0.1:3260' }, images: [] },
+      });
+      onToolExecuted?.({
+        name: 'desktop_screenshot',
+        args: {},
+        result: {
+          responsePayload: { ok: true, output: 'Captured' },
+          images: [{ data: 'SHOT_AFTER_503_RECOVERY', mimeType: 'image/jpeg' }],
+        },
+      });
+      return {
+        reply: 'Sayt tayyor va http://127.0.0.1:3260 da ishga tushirildi.',
+        executedTools: ['file_write', 'run_bash', 'desktop_screenshot'],
+      };
+    },
+    execTool: async () => ({
+      responsePayload: { ok: true, output: 'ok' },
+      images: [{ data: 'SHOT_AFTER_503_RECOVERY', mimeType: 'image/jpeg' }],
+    }),
+  });
+
+  const result = await manager.startTask(
+    'Lazzat Restoran uchun to‘q rang (dark theme) landing sayt yarat, menyu bo‘limi, narxlar, buyurtma formasi va Node.js API port 3260 da ishlasin',
+  );
+
+  assert.equal(agentCalls, 2);
+  assert.equal(result.phase, 'awaiting_approval');
+  assert.equal(result.latestScreenshot?.data, 'SHOT_AFTER_503_RECOVERY');
+  assert.ok(result.timeline.some((t) => t.text.includes('503')));
+});

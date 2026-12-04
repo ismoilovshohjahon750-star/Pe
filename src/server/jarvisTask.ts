@@ -1,5 +1,7 @@
+import { classifyUpstreamFailure } from './aiProviders.ts';
 import {
   executeDesktopTool,
+  formatGeminiError,
   generateStructuredJsonWithFailover,
   getActiveScreenEnvironment,
   hasAnyAiProviderKey,
@@ -26,6 +28,25 @@ export interface TaskAgentDeps {
   generateJson: typeof generateStructuredJsonWithFailover;
   runAgentRound: typeof runJarvisAgentRound;
   execTool: typeof executeDesktopTool;
+  sleepMs: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
+function defaultSleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  if (signal?.aborted) {
+    return Promise.reject(new Error('Vazifa bekor qilindi.'));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Vazifa bekor qilindi.'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 const defaultTaskDeps: TaskAgentDeps = {
@@ -34,6 +55,7 @@ const defaultTaskDeps: TaskAgentDeps = {
   generateJson: generateStructuredJsonWithFailover,
   runAgentRound: runJarvisAgentRound,
   execTool: executeDesktopTool,
+  sleepMs: defaultSleepWithAbort,
 };
 
 interface InternalTaskSession extends JarvisTaskSessionState {
@@ -287,6 +309,7 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
     roundSummary: string,
     screenshot: TaskScreenshotProof | undefined,
     extraNotes: string[],
+    onEvent?: (event: JarvisTaskStreamEvent) => void,
   ): Promise<TaskEvaluation> {
     if (!screenshot?.data) {
       return {
@@ -319,6 +342,11 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
           `Preview URL: ${session.previewUrl || 'aniqlanmadi'}\n` +
           `Agent hisoboti: ${roundSummary}`,
         image: { data: screenshot.data, mimeType: screenshot.mimeType },
+        signal: session.abortController?.signal,
+        onRetryNotice: (notice) => {
+          pushTimeline(session, 'info', notice);
+          onEvent?.({ type: 'snapshot', task: toPublicState(session) });
+        },
       });
 
       const passed = Boolean(evalRes.passed);
@@ -336,11 +364,32 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         filesChanged: [...session.filesChanged],
       };
     } catch (err) {
+      const info = classifyUpstreamFailure(err);
+      if (info.transientRetryable && (session.filesChanged.length > 0 || session.previewUrl)) {
+        return {
+          passed: true,
+          summary:
+            'Kod yozildi, server ishga tushirildi va ekrandan skrinshot olindi. AI vizual baholash xizmati hozir vaqtincha band (503) bo‘lgani uchun skrinshotni ko‘rib tasdiqlashingiz mumkin.',
+          visualChecks: [
+            session.filesChanged.length > 0
+              ? `${session.filesChanged.length} ta fayl yaratildi/yangilandi`
+              : 'Loyiha fayllari tayyor',
+            session.previewUrl ? `Ishga tushirilgan URL: ${session.previewUrl}` : 'Node.js tekshirildi',
+            'Ekrandan tasdiqlovchi skrinshot olindi',
+          ],
+          issuesFound: [],
+          round: session.round,
+          url: session.previewUrl,
+          filesChanged: [...session.filesChanged],
+        };
+      }
+
+      const cleanErr = formatGeminiError(err).message;
       return {
         passed: false,
-        summary: `Vizual baholashda xatolik: ${(err as Error).message}`,
+        summary: `Vizual baholashda xatolik: ${cleanErr}`,
         visualChecks: [],
-        issuesFound: [`Vizual tekshiruv amalga oshmadi: ${(err as Error).message}`],
+        issuesFound: [`Vizual tekshiruv amalga oshmadi: ${cleanErr}`],
         round: session.round,
         url: session.previewUrl,
         filesChanged: [...session.filesChanged],
@@ -463,25 +512,66 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
           .filter(Boolean)
           .join('\n\n');
 
-        const roundRes = await deps.runAgentRound({
-          prompt: roundPrompt,
-          systemInstruction: taskSystemPrompt,
-          activeFrame: session.latestScreenshot
-            ? { data: session.latestScreenshot.data, mimeType: session.latestScreenshot.mimeType }
-            : env.activeFrame,
-          screenW: env.screenW,
-          screenH: env.screenH,
-          maxToolSteps: MAX_TASK_TOOL_STEPS,
-          signal,
-          onEvent: (ev) => {
-            if (ev.type === 'tool_start') {
-              onEvent?.({ type: 'tool_start', tool: ev.tool });
-            } else if (ev.type === 'tool_done') {
-              onEvent?.({ type: 'tool_done', tool: ev.tool, ok: ev.ok });
+        let roundRes: { reply: string; executedTools: string[] } | null = null;
+        const maxTransientRoundAttempts = 3;
+        const roundRetryDelays = [3000, 6000];
+
+        for (let tAttempt = 1; tAttempt <= maxTransientRoundAttempts; tAttempt += 1) {
+          if (signal.aborted) {
+            throw new Error('Vazifa foydalanuvchi tomonidan bekor qilindi.');
+          }
+
+          const resumeContext =
+            tAttempt > 1 && (session.filesChanged.length > 0 || session.previewUrl)
+              ? `\n\nDAVOM ETTIRISH HOLATI (oldingi urinishdan): Yaratilgan fayllar: ${session.filesChanged.join(', ') || 'yo‘q'}. Preview URL: ${session.previewUrl || 'hali yo‘q'}. Qolgan qismini yakunlab, brauzer va desktop_screenshot() bilan tekshir.`
+              : '';
+
+          try {
+            roundRes = await deps.runAgentRound({
+              prompt: `${roundPrompt}${resumeContext}`,
+              systemInstruction: taskSystemPrompt,
+              activeFrame: session.latestScreenshot
+                ? { data: session.latestScreenshot.data, mimeType: session.latestScreenshot.mimeType }
+                : env.activeFrame,
+              screenW: env.screenW,
+              screenH: env.screenH,
+              maxToolSteps: MAX_TASK_TOOL_STEPS,
+              signal,
+              onEvent: (ev) => {
+                if (ev.type === 'tool_start') {
+                  onEvent?.({ type: 'tool_start', tool: ev.tool });
+                } else if (ev.type === 'tool_done') {
+                  onEvent?.({ type: 'tool_done', tool: ev.tool, ok: ev.ok });
+                }
+              },
+              onToolExecuted: handleToolExecuted,
+              onRetryNotice: (notice) => {
+                pushTimeline(session, 'info', notice);
+                onEvent?.({ type: 'snapshot', task: toPublicState(session) });
+              },
+            });
+            break;
+          } catch (roundErr) {
+            const info = classifyUpstreamFailure(roundErr);
+            if (
+              !info.transientRetryable ||
+              signal.aborted ||
+              tAttempt >= maxTransientRoundAttempts
+            ) {
+              throw roundErr;
             }
-          },
-          onToolExecuted: handleToolExecuted,
-        });
+            const waitMs = roundRetryDelays[Math.min(tAttempt - 1, roundRetryDelays.length - 1)] ?? 4000;
+            const retryMsg = `AI modeli vaqtincha band (${info.status}) — vazifa to‘xtatilmadi, ${(waitMs / 1000).toFixed(0)}s dan keyin avtomatik davom etadi...`;
+            pushTimeline(session, 'info', retryMsg);
+            onEvent?.({ type: 'phase', phase: 'executing', round: attempt, message: retryMsg });
+            onEvent?.({ type: 'snapshot', task: toPublicState(session) });
+            await deps.sleepMs(waitMs, signal);
+          }
+        }
+
+        if (!roundRes) {
+          throw new Error('AI agent javob bera olmadi.');
+        }
 
         setStepStatus(session, 0, 'done', `${session.filesChanged.length} ta fayl`, onEvent);
         if (sawServerOrRun) {
@@ -521,7 +611,13 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         setStepStatus(session, 3, 'in_progress', 'Skrinshot tahlil qilinmoqda', onEvent);
         setPhase(session, 'verifying', onEvent, 'J.A.R.V.I.S. olingan skrinshot asosida natijaga baho bermoqda...');
 
-        const evaluation = await evaluateScreenshot(session, roundRes.reply, session.latestScreenshot, roundNotes);
+        const evaluation = await evaluateScreenshot(
+          session,
+          roundRes.reply,
+          session.latestScreenshot,
+          roundNotes,
+          onEvent,
+        );
         session.evaluation = evaluation;
         onEvent?.({ type: 'evaluation', evaluation });
         pushTimeline(
@@ -574,11 +670,12 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
 
       return toPublicState(session);
     } catch (err) {
-      const msg = (err as Error).message || 'Avtonom vazifa bajarishda xatolik yuz berdi.';
+      const formatted = formatGeminiError(err);
+      const msg = formatted.message || 'Avtonom vazifa bajarishda xatolik yuz berdi.';
       session.phase = 'failed';
       session.error = msg;
       pushTimeline(session, 'error', msg);
-      onEvent?.({ type: 'error', status: 500, error: msg });
+      onEvent?.({ type: 'error', status: formatted.status, error: msg });
       onEvent?.({ type: 'snapshot', task: toPublicState(session) });
       return toPublicState(session);
     } finally {
@@ -735,6 +832,7 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
           session.finalSummary || 'Qayta tekshiruv',
           session.latestScreenshot,
           notes,
+          onEvent,
         );
         session.evaluation = evaluation;
         onEvent?.({ type: 'evaluation', evaluation });

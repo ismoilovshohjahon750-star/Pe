@@ -32,11 +32,19 @@ const GEMINI_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
 const GEMINI_TTS_PRIMARY_MODEL = 'gemini-3.8-flash-lite-tts';
 const GEMINI_TTS_FALLBACK_MODEL = 'gemini-3.8-flash-tts';
 
-const GROQ_CHAT_MODELS = ['llama-3.3-70b-versatile', 'meta-llama/llama-4-scout-17b-16e-instruct'];
+const GROQ_CHAT_MODELS = [
+  'llama-3.3-70b-versatile',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'qwen/qwen3-32b',
+];
 const GROQ_STT_MODEL = 'whisper-large-v3';
 const GROQ_TTS_MODEL = 'canopylabs/orpheus-v1-english';
 
-const OPENROUTER_CHAT_MODELS = ['google/gemini-2.5-flash', 'openai/gpt-4o-mini'];
+const OPENROUTER_CHAT_MODELS = [
+  'google/gemini-2.5-flash',
+  'openai/gpt-4o-mini',
+  'meta-llama/llama-4-scout',
+];
 const OPENROUTER_STT_MODEL = 'google/gemini-2.5-flash';
 const OPENROUTER_TTS_MODEL = 'openai/gpt-4o-audio-preview';
 
@@ -151,11 +159,16 @@ export function formatGeminiError(err: unknown): { status: number; message: stri
       message: 'API so‘rov limiti tugadi (429). Zaxira kalit va provayderlar ham band — birozdan keyin qayta urining.',
     };
   }
-  if (statusProp === 503 || rawMsg.includes('UNAVAILABLE')) {
+  if (
+    statusProp === 503 ||
+    rawMsg.includes('UNAVAILABLE') ||
+    lowerClean.includes('high demand') ||
+    lowerClean.includes('"code":503')
+  ) {
     return {
       status: 503,
       message:
-        'AI serveri hozir band (503). Iltimos, bir necha soniyadan keyin qayta yuboring.',
+        'AI serveri hozir vaqtincha band (503). Qayta urinishlar ham band chiqdi — bir necha soniyadan keyin qayta yuboring.',
     };
   }
   if (statusProp === 404 || rawMsg.includes('NOT_FOUND')) {
@@ -180,7 +193,7 @@ export function formatGeminiError(err: unknown): { status: number; message: stri
   };
 }
 
-let primaryCooldownUntil = 0;
+const geminiModelCooldowns = new Map<string, number>();
 let geminiLocationBlockedUntil = 0;
 
 export function isGeminiLocationTemporarilyBlocked(nowMs = Date.now()): boolean {
@@ -189,6 +202,36 @@ export function isGeminiLocationTemporarilyBlocked(nowMs = Date.now()): boolean 
 
 export function resetGeminiLocationBlock(): void {
   geminiLocationBlockedUntil = 0;
+  geminiModelCooldowns.clear();
+}
+
+export function getOrderedGeminiChatModels(nowMs = Date.now()): string[] {
+  const candidates = [GEMINI_CHAT_MODEL, GEMINI_FALLBACK_MODEL];
+  return [...candidates].sort((a, b) => {
+    const aUntil = geminiModelCooldowns.get(a) ?? 0;
+    const bUntil = geminiModelCooldowns.get(b) ?? 0;
+    const aCooling = aUntil > nowMs ? aUntil : 0;
+    const bCooling = bUntil > nowMs ? bUntil : 0;
+    return aCooling - bCooling;
+  });
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  if (signal?.aborted) {
+    return Promise.reject(new Error('Vazifa bekor qilindi.'));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Vazifa bekor qilindi.'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export async function generateGeminiWithKeyRotation(params: {
@@ -201,67 +244,116 @@ export async function generateGeminiWithKeyRotation(params: {
     };
   };
   responseMimeType?: string;
+  maxRetryCycles?: number;
+  retryDelaysMs?: number[];
+  signal?: AbortSignal;
+  onRetryNotice?: (message: string) => void;
 }) {
   if (isGeminiLocationTemporarilyBlocked() && hasBackupProvidersReady()) {
     throw Object.assign(new Error('User location is not supported for the API use.'), { status: 400 });
   }
 
-  const models =
-    Date.now() < primaryCooldownUntil
-      ? [GEMINI_FALLBACK_MODEL, GEMINI_CHAT_MODEL]
-      : [GEMINI_CHAT_MODEL, GEMINI_FALLBACK_MODEL];
   const prunedContents = pruneOldScreenshots(params.contents, 1);
-  const allowCooledFallback = !hasBackupProvidersReady();
+  const backupReady = hasBackupProvidersReady();
+  const maxCycles = backupReady ? 1 : Math.max(1, params.maxRetryCycles ?? 3);
+  const backoffDelays = params.retryDelaysMs ?? [1500, 3500, 7000];
+
   let lastError: unknown;
   let triedAny = false;
 
-  for (const model of models) {
-    const keys = sharedKeyPool.getAvailableKeysForModel(
-      'gemini',
-      model,
-      process.env,
-      Date.now(),
-      allowCooledFallback,
-    );
-    for (const apiKey of keys) {
-      triedAny = true;
-      const ai = createGeminiClient(apiKey);
-      try {
-        const res = await ai.models.generateContent({
-          model,
-          contents: prunedContents,
-          config: {
-            systemInstruction: params.systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
-            ...(params.toolDeclarations
-              ? { tools: [{ functionDeclarations: params.toolDeclarations }] }
-              : {}),
-            ...(params.toolConfig ? { toolConfig: params.toolConfig } : {}),
-          },
-        });
-        sharedKeyPool.markModelHealthy('gemini', model, apiKey);
-        return res;
-      } catch (err) {
-        lastError = err;
-        const info = classifyUpstreamFailure(err);
-        if (info.locationUnsupported) {
-          geminiLocationBlockedUntil = Date.now() + info.cooldownMs;
-          throw err;
+  for (let cycle = 0; cycle < maxCycles; cycle += 1) {
+    if (params.signal?.aborted) {
+      throw new Error('Vazifa bekor qilindi.');
+    }
+
+    const models = getOrderedGeminiChatModels();
+    const allowCooledFallback = !backupReady || cycle > 0;
+    let sawTransientFailure = false;
+
+    for (let mIdx = 0; mIdx < models.length; mIdx += 1) {
+      const model = models[mIdx];
+      let keys = sharedKeyPool.getAvailableKeysForModel(
+        'gemini',
+        model,
+        process.env,
+        Date.now(),
+        allowCooledFallback,
+      );
+      if (keys.length === 0 && (!backupReady || cycle > 0)) {
+        keys = sharedKeyPool.getAllKeys('gemini');
+      }
+
+      for (const apiKey of keys) {
+        if (params.signal?.aborted) {
+          throw new Error('Vazifa bekor qilindi.');
         }
-        if (info.status === 400) {
-          throw err;
-        }
-        if (info.keyInvalid) {
-          sharedKeyPool.markFailed('gemini', apiKey, info.cooldownMs);
-        } else if (info.shouldRotateKey) {
-          sharedKeyPool.markModelFailed('gemini', model, apiKey, info.cooldownMs);
-          if (model === GEMINI_CHAT_MODEL && (info.status === 503 || info.status === 429)) {
-            primaryCooldownUntil = Date.now() + 30_000;
+        triedAny = true;
+        const ai = createGeminiClient(apiKey);
+        try {
+          const res = await ai.models.generateContent({
+            model,
+            contents: prunedContents,
+            config: {
+              systemInstruction: params.systemInstruction,
+              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
+              ...(params.toolDeclarations
+                ? { tools: [{ functionDeclarations: params.toolDeclarations }] }
+                : {}),
+              ...(params.toolConfig ? { toolConfig: params.toolConfig } : {}),
+            },
+          });
+          geminiModelCooldowns.delete(model);
+          sharedKeyPool.markModelHealthy('gemini', model, apiKey);
+          return res;
+        } catch (err) {
+          lastError = err;
+          const info = classifyUpstreamFailure(err);
+          if (info.locationUnsupported) {
+            geminiLocationBlockedUntil = Date.now() + info.cooldownMs;
+            throw err;
+          }
+          if (info.status === 400 && mIdx === models.length - 1) {
+            throw err;
+          }
+          if (info.keyInvalid) {
+            sharedKeyPool.markFailed('gemini', apiKey, info.cooldownMs);
+            continue;
+          }
+          if (info.status === 404 || info.status === 400) {
+            geminiModelCooldowns.set(model, Date.now() + 5 * 60_000);
+            sharedKeyPool.markModelFailed('gemini', model, apiKey, 5 * 60_000);
+            break;
+          }
+          if (info.shouldRotateKey) {
+            sharedKeyPool.markModelFailed('gemini', model, apiKey, info.cooldownMs);
+            if (info.status === 503 || info.status === 429) {
+              geminiModelCooldowns.set(model, Date.now() + 45_000);
+            }
+          }
+          if (info.transientRetryable) {
+            sawTransientFailure = true;
           }
         }
       }
+
+      const nextModel = models[mIdx + 1];
+      if (nextModel && sawTransientFailure) {
+        params.onRetryNotice?.(
+          `${model} modeli band (503) — boshqa model (${nextModel}) dan foydalanilmoqda...`,
+        );
+      }
     }
+
+    if (!sawTransientFailure || cycle >= maxCycles - 1) {
+      break;
+    }
+
+    const waitMs = backoffDelays[Math.min(cycle, backoffDelays.length - 1)] ?? 3000;
+    params.onRetryNotice?.(
+      `Barcha Gemini modellari vaqtincha band (503) — ${(waitMs / 1000).toFixed(1)}s kutib qayta urinilmoqda (${cycle + 2}/${maxCycles})...`,
+    );
+    await sleepWithAbort(waitMs, params.signal);
   }
 
   if (!triedAny) {
@@ -702,6 +794,7 @@ async function runOpenAiProviderChat(
     signal?: AbortSignal;
     onEvent?: (event: JarvisStreamEvent) => void;
     onToolExecuted?: ToolExecutionCallback;
+    onRetryNotice?: (message: string) => void;
   },
 ): Promise<{ reply: string; executedTools: string[] }> {
   const keys = getOrderedKeysForAttempt(provider);
@@ -745,42 +838,64 @@ async function runOpenAiProviderChat(
     toolChoice: 'auto' | 'required' = 'auto',
   ) => {
     let lastErr: unknown;
-    for (const apiKey of keys) {
-      if (params.signal?.aborted) throw new Error('Vazifa bekor qilindi.');
-      if (!sharedKeyPool.getAvailableKeys(provider).includes(apiKey)) continue;
-      for (const model of models) {
-        if (params.signal?.aborted) throw new Error('Vazifa bekor qilindi.');
-        try {
-          const res = await postOpenAiCompatible(
-            provider,
-            apiKey,
-            '/chat/completions',
-            {
-              model,
-              messages: msgs,
-              ...(includeTools ? { tools: openAiTools, tool_choice: toolChoice } : {}),
-              max_tokens: maxTokens,
-            },
-            35000,
-          );
-          const data = (await res.json()) as OpenAiChatResponse;
-          if (!res.ok) {
-            throw Object.assign(
-              new Error(data?.error?.message || `${provider} HTTP ${res.status}`),
-              { status: res.status },
+    const retryDelays = [1500, 3500];
+    for (let cycle = 0; cycle < 3; cycle += 1) {
+      let sawTransient = false;
+      for (let mIdx = 0; mIdx < models.length; mIdx += 1) {
+        const model = models[mIdx];
+        const candidateKeys = sharedKeyPool.getAvailableKeysForModel(
+          provider,
+          model,
+          process.env,
+          Date.now(),
+          cycle > 0,
+        );
+        for (const apiKey of candidateKeys) {
+          if (params.signal?.aborted) throw new Error('Vazifa bekor qilindi.');
+          try {
+            const res = await postOpenAiCompatible(
+              provider,
+              apiKey,
+              '/chat/completions',
+              {
+                model,
+                messages: msgs,
+                ...(includeTools ? { tools: openAiTools, tool_choice: toolChoice } : {}),
+                max_tokens: maxTokens,
+              },
+              35000,
             );
-          }
-          sharedKeyPool.markHealthy(provider, apiKey);
-          return data;
-        } catch (err) {
-          lastErr = err;
-          const info = classifyUpstreamFailure(err);
-          if (info.shouldRotateKey) {
-            sharedKeyPool.markFailed(provider, apiKey, info.cooldownMs);
-            break;
+            const data = (await res.json()) as OpenAiChatResponse;
+            if (!res.ok) {
+              throw Object.assign(
+                new Error(data?.error?.message || `${provider} HTTP ${res.status}`),
+                { status: res.status },
+              );
+            }
+            sharedKeyPool.markModelHealthy(provider, model, apiKey);
+            return data;
+          } catch (err) {
+            lastErr = err;
+            const info = classifyUpstreamFailure(err);
+            if (info.transientRetryable) {
+              sawTransient = true;
+            }
+            if (info.keyInvalid || info.status === 402) {
+              sharedKeyPool.markFailed(provider, apiKey, info.cooldownMs);
+            } else if (info.shouldRotateKey || info.status === 404 || info.status === 400) {
+              sharedKeyPool.markModelFailed(provider, model, apiKey, Math.max(info.cooldownMs, 20_000));
+            }
           }
         }
+        const nextModel = models[mIdx + 1];
+        if (nextModel && sawTransient) {
+          params.onRetryNotice?.(
+            `${model} band (503) — boshqa model (${nextModel}) ga o‘tilmoqda...`,
+          );
+        }
       }
+      if (!sawTransient || cycle >= retryDelays.length) break;
+      await sleepWithAbort(retryDelays[cycle], params.signal);
     }
     throw lastErr || Object.assign(new Error(`${provider} javob bermadi`), { status: 503 });
   };
@@ -947,6 +1062,8 @@ export async function generateStructuredJsonWithFailover<T>(params: {
   systemInstruction: string;
   prompt: string;
   image?: { data: string; mimeType?: string } | null;
+  signal?: AbortSignal;
+  onRetryNotice?: (message: string) => void;
 }): Promise<T> {
   if (!hasAnyAiProviderKey()) {
     throw new Error(
@@ -974,6 +1091,10 @@ export async function generateStructuredJsonWithFailover<T>(params: {
         contents: [{ role: 'user', parts }],
         systemInstruction: params.systemInstruction,
         responseMimeType: 'application/json',
+        maxRetryCycles: 4,
+        retryDelaysMs: [1500, 3500, 7000],
+        signal: params.signal,
+        onRetryNotice: params.onRetryNotice,
       });
       const text = extractVisibleModelText(
         res.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined,
@@ -983,25 +1104,33 @@ export async function generateStructuredJsonWithFailover<T>(params: {
     } catch (err) {
       lastError = err;
       const info = classifyUpstreamFailure(err);
-      if (info.status === 400 && !info.locationUnsupported) {
+      if ((info.status === 400 && !info.locationUnsupported) || params.signal?.aborted) {
         throw err;
       }
     }
   }
 
   for (const fallbackProvider of ['openrouter', 'groq'] as const) {
-    const keys = getOrderedKeysForAttempt(fallbackProvider);
-    if (keys.length === 0) continue;
+    if (getOrderedKeysForAttempt(fallbackProvider).length === 0) continue;
 
     const models =
       fallbackProvider === 'openrouter'
         ? OPENROUTER_CHAT_MODELS
         : params.image?.data
-          ? ['meta-llama/llama-4-scout-17b-16e-instruct', 'llama-3.3-70b-versatile']
+          ? ['meta-llama/llama-4-scout-17b-16e-instruct', 'llama-3.3-70b-versatile', 'qwen/qwen3-32b']
           : GROQ_CHAT_MODELS;
 
-    for (const apiKey of keys) {
-      for (const model of models) {
+    for (let mIdx = 0; mIdx < models.length; mIdx += 1) {
+      const model = models[mIdx];
+      const keys = sharedKeyPool.getAvailableKeysForModel(
+        fallbackProvider,
+        model,
+        process.env,
+        Date.now(),
+        true,
+      );
+      for (const apiKey of keys) {
+        if (params.signal?.aborted) throw new Error('Vazifa bekor qilindi.');
         try {
           const canSendImage =
             Boolean(params.image?.data) &&
@@ -1040,14 +1169,15 @@ export async function generateStructuredJsonWithFailover<T>(params: {
               { status: res.status },
             );
           }
-          sharedKeyPool.markHealthy(fallbackProvider, apiKey);
+          sharedKeyPool.markModelHealthy(fallbackProvider, model, apiKey);
           return parseJsonObjectLoose<T>(data.choices?.[0]?.message?.content || '{}');
         } catch (err) {
           lastError = err;
           const info = classifyUpstreamFailure(err);
-          if (info.shouldRotateKey) {
+          if (info.keyInvalid || info.status === 402) {
             sharedKeyPool.markFailed(fallbackProvider, apiKey, info.cooldownMs);
-            break;
+          } else if (info.shouldRotateKey || info.status === 404 || info.status === 400) {
+            sharedKeyPool.markModelFailed(fallbackProvider, model, apiKey, Math.max(info.cooldownMs, 20_000));
           }
         }
       }
@@ -1067,6 +1197,7 @@ export async function runJarvisAgentRound(params: {
   signal?: AbortSignal;
   onEvent?: (event: JarvisStreamEvent) => void;
   onToolExecuted?: ToolExecutionCallback;
+  onRetryNotice?: (message: string) => void;
 }): Promise<{ reply: string; executedTools: string[] }> {
   if (!hasAnyAiProviderKey()) {
     throw new Error(
@@ -1089,6 +1220,10 @@ export async function runJarvisAgentRound(params: {
         contents,
         systemInstruction: params.systemInstruction,
         toolDeclarations,
+        maxRetryCycles: 4,
+        retryDelaysMs: [1500, 3500, 7000],
+        signal: params.signal,
+        onRetryNotice: params.onRetryNotice,
       });
 
       for (let step = 0; step < maxSteps; step += 1) {
@@ -1111,7 +1246,7 @@ export async function runJarvisAgentRound(params: {
             const execRes = await executeDesktopTool(toolName, toolArgs, params.screenW, params.screenH);
             const ok = Boolean(execRes.responsePayload.ok);
             params.onEvent?.({ type: 'tool_done', tool: toolName, ok });
-            params.onToolExecuted?.({ name: toolName, args: toolArgs, result: execRes });
+            params.onToolExecuted?.({ name: toolName, args: parsedToolArgs(toolArgs), result: execRes });
             responseParts.push({
               functionResponse: {
                 ...(call.id ? { id: call.id } : {}),
@@ -1130,7 +1265,7 @@ export async function runJarvisAgentRound(params: {
           } catch (err) {
             const errMsg = (err as Error).message;
             params.onEvent?.({ type: 'tool_done', tool: toolName, ok: false });
-            params.onToolExecuted?.({ name: toolName, args: toolArgs, error: errMsg });
+            params.onToolExecuted?.({ name: toolName, args: parsedToolArgs(toolArgs), error: errMsg });
             responseParts.push({
               functionResponse: {
                 ...(call.id ? { id: call.id } : {}),
@@ -1146,6 +1281,10 @@ export async function runJarvisAgentRound(params: {
           contents,
           systemInstruction: params.systemInstruction,
           toolDeclarations: step === maxSteps - 1 ? undefined : toolDeclarations,
+          maxRetryCycles: 4,
+          retryDelaysMs: [1500, 3500, 7000],
+          signal: params.signal,
+          onRetryNotice: params.onRetryNotice,
         });
       }
 
@@ -1161,27 +1300,39 @@ export async function runJarvisAgentRound(params: {
       if (info.status === 400 && !info.locationUnsupported) {
         throw err;
       }
+      if (params.signal?.aborted) {
+        throw err;
+      }
     }
   }
+
+  const handoffNote =
+    executedTools.length > 0
+      ? `\n\n[Eslatma: Oldingi bosqichda quyidagi vositalar bajarilgan: ${executedTools.slice(-8).join(', ')}. Davomidan bajarib, Node.js, brauzer va desktop_screenshot() bilan tekshiring.]`
+      : '';
 
   for (const fallbackProvider of ['openrouter', 'groq'] as const) {
     if (getOrderedKeysForAttempt(fallbackProvider).length === 0) continue;
     try {
+      params.onRetryNotice?.(
+        `Gemini band — zaxira provayder (${fallbackProvider}) orqali davom ettirilmoqda...`,
+      );
       return await runOpenAiProviderChat(fallbackProvider, {
-        message: params.prompt,
+        message: `${params.prompt}${handoffNote}`,
         history: [],
         activeFrame: params.activeFrame,
         systemInstruction: params.systemInstruction,
         toolDeclarations,
         screenW: params.screenW,
         screenH: params.screenH,
-        executedTools: [],
+        executedTools: [...executedTools],
         maxToolSteps: maxSteps,
         maxTokens: 4096,
         skipActionGuard: true,
         signal: params.signal,
         onEvent: params.onEvent,
         onToolExecuted: params.onToolExecuted,
+        onRetryNotice: params.onRetryNotice,
       });
     } catch (err) {
       lastError = err;
@@ -1189,6 +1340,10 @@ export async function runJarvisAgentRound(params: {
   }
 
   throw lastError || new Error('Barcha AI API provayderlari band yoki limiti tugagan.');
+}
+
+function parsedToolArgs(args: Record<string, unknown>): Record<string, unknown> {
+  return args && typeof args === 'object' ? args : {};
 }
 
 export async function runJarvisChat(

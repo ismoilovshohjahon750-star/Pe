@@ -122,6 +122,15 @@ test('classifyUpstreamFailure identifies 429/402 quota and 503/403 key rotation 
   });
   assert.equal(geo403.locationUnsupported, true);
   assert.equal(geo403.keyInvalid, false);
+
+  const highDemand503 = classifyUpstreamFailure(
+    new Error(
+      '{"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}',
+    ),
+  );
+  assert.equal(highDemand503.status, 503);
+  assert.equal(highDemand503.transientRetryable, true);
+  assert.equal(highDemand503.shouldRotateKey, true);
 });
 
 test('cleanUzbekTranscript rejects Chinese/Arabic/Hindi hallucinations and normalizes Uzbek Cyrillic/Latin', () => {

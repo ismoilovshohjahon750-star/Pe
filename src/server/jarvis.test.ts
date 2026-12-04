@@ -8,6 +8,7 @@ import {
   buildJarvisToolDeclarations,
   extractJarvisReplyText,
   formatGeminiError,
+  generateGeminiWithKeyRotation,
   guardEmptyExecutionReply,
   isGeminiLocationTemporarilyBlocked,
   isLikelyActionRequest,
@@ -286,6 +287,161 @@ test('runJarvisChat, transcribeJarvisAudio, and synthesizeJarvisSpeech failover 
     else delete process.env.GEMINI_API_KEY;
     if (origGeminiPlural !== undefined) process.env.GEMINI_API_KEYS = origGeminiPlural;
     else delete process.env.GEMINI_API_KEYS;
+    if (origGroq !== undefined) process.env.GROQ_API_KEY = origGroq;
+    else delete process.env.GROQ_API_KEY;
+    if (origOpenRouter !== undefined) process.env.OPENROUTER_API_KEY = origOpenRouter;
+    else delete process.env.OPENROUTER_API_KEY;
+  }
+});
+
+test('generateGeminiWithKeyRotation retries 503 UNAVAILABLE spikes with backoff and recovers', async () => {
+  const origFetch = globalThis.fetch;
+  const origGemini = process.env.GEMINI_API_KEY;
+  const origGroq = process.env.GROQ_API_KEY;
+  const origOpenRouter = process.env.OPENROUTER_API_KEY;
+
+  sharedKeyPool.clear();
+  resetGeminiLocationBlock();
+  process.env.GEMINI_API_KEY = 'AIzaTestTransient503Key123456';
+  delete process.env.GROQ_API_KEY;
+  delete process.env.OPENROUTER_API_KEY;
+
+  let attempts = 0;
+  globalThis.fetch = (async () => {
+    attempts += 1;
+    if (attempts <= 2) {
+      return new Response(
+        JSON.stringify({
+          error: {
+            code: 503,
+            message: 'This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.',
+            status: 'UNAVAILABLE',
+          },
+        }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response(
+      JSON.stringify({
+        candidates: [{ content: { role: 'model', parts: [{ text: 'Qayta urinib javob berdim!' }] } }],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }) as typeof fetch;
+
+  const notices: string[] = [];
+  try {
+    const res = await generateGeminiWithKeyRotation({
+      contents: [{ role: 'user', parts: [{ text: 'Salom' }] }],
+      systemInstruction: 'Test',
+      maxRetryCycles: 3,
+      retryDelaysMs: [1, 1],
+      onRetryNotice: (msg) => notices.push(msg),
+    });
+    assert.equal(attempts, 3);
+    assert.ok(notices.length >= 1);
+    assert.equal(res.text, 'Qayta urinib javob berdim!');
+  } finally {
+    globalThis.fetch = origFetch;
+    sharedKeyPool.clear();
+    resetGeminiLocationBlock();
+    if (origGemini !== undefined) process.env.GEMINI_API_KEY = origGemini;
+    else delete process.env.GEMINI_API_KEY;
+    if (origGroq !== undefined) process.env.GROQ_API_KEY = origGroq;
+    else delete process.env.GROQ_API_KEY;
+    if (origOpenRouter !== undefined) process.env.OPENROUTER_API_KEY = origOpenRouter;
+    else delete process.env.OPENROUTER_API_KEY;
+  }
+});
+
+test('503 on one model immediately switches to alternative healthy models across Gemini and OpenRouter', async () => {
+  const origFetch = globalThis.fetch;
+  const origGemini = process.env.GEMINI_API_KEY;
+  const origGroq = process.env.GROQ_API_KEY;
+  const origOpenRouter = process.env.OPENROUTER_API_KEY;
+
+  sharedKeyPool.clear();
+  resetGeminiLocationBlock();
+  process.env.GEMINI_API_KEY = 'AIzaTestModelSwitchKey123456';
+  delete process.env.GROQ_API_KEY;
+  delete process.env.OPENROUTER_API_KEY;
+
+  const geminiModelsHit: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('gemini-3.1-flash-lite')) {
+      geminiModelsHit.push('gemini-3.1-flash-lite');
+      return new Response(
+        JSON.stringify({ error: { code: 503, message: 'High demand', status: 'UNAVAILABLE' } }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (url.includes('gemini-4-hydrogen')) {
+      geminiModelsHit.push('gemini-4-hydrogen');
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { role: 'model', parts: [{ text: 'Hydrogen modelidan javob!' }] } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  }) as typeof fetch;
+
+  try {
+    const notices: string[] = [];
+    const res1 = await generateGeminiWithKeyRotation({
+      contents: [{ role: 'user', parts: [{ text: 'Salom' }] }],
+      systemInstruction: 'Test',
+      retryDelaysMs: [1],
+      onRetryNotice: (m) => notices.push(m),
+    });
+    assert.equal(res1.text, 'Hydrogen modelidan javob!');
+    assert.deepEqual(geminiModelsHit, ['gemini-3.1-flash-lite', 'gemini-4-hydrogen']);
+    assert.ok(notices.some((n) => n.includes('gemini-4-hydrogen')));
+
+    // Next call should prioritize gemini-4-hydrogen directly instead of hitting cooled-down 3.1-flash-lite first
+    const res2 = await generateGeminiWithKeyRotation({
+      contents: [{ role: 'user', parts: [{ text: 'Yana' }] }],
+      systemInstruction: 'Test',
+      retryDelaysMs: [1],
+    });
+    assert.equal(res2.text, 'Hydrogen modelidan javob!');
+    assert.deepEqual(geminiModelsHit, ['gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-4-hydrogen']);
+
+    // Now test OpenRouter model switch when google/gemini-2.5-flash returns 503 -> switches to openai/gpt-4o-mini
+    sharedKeyPool.clear();
+    resetGeminiLocationBlock();
+    delete process.env.GEMINI_API_KEY;
+    process.env.OPENROUTER_API_KEY = 'sk-or-test-key-123456';
+
+    const openRouterModelsHit: string[] = [];
+    globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body || '{}')) as { model?: string };
+      openRouterModelsHit.push(String(body.model));
+      if (body.model === 'google/gemini-2.5-flash') {
+        return new Response(
+          JSON.stringify({ error: { message: 'Provider returned error: 503 UNAVAILABLE' } }),
+          { status: 503, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'Salom, Janob! GPT-4o-mini orqali javob berdim.' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as typeof fetch;
+
+    const chatRes = await runJarvisChat('Salom', []);
+    assert.equal(chatRes.reply, 'Salom, Janob! GPT-4o-mini orqali javob berdim.');
+    assert.deepEqual(openRouterModelsHit, ['google/gemini-2.5-flash', 'openai/gpt-4o-mini']);
+  } finally {
+    globalThis.fetch = origFetch;
+    sharedKeyPool.clear();
+    resetGeminiLocationBlock();
+    if (origGemini !== undefined) process.env.GEMINI_API_KEY = origGemini;
+    else delete process.env.GEMINI_API_KEY;
     if (origGroq !== undefined) process.env.GROQ_API_KEY = origGroq;
     else delete process.env.GROQ_API_KEY;
     if (origOpenRouter !== undefined) process.env.OPENROUTER_API_KEY = origOpenRouter;

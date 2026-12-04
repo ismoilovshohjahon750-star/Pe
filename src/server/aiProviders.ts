@@ -72,6 +72,7 @@ export function classifyUpstreamFailure(err: unknown): {
   shouldRotateKey: boolean;
   keyInvalid: boolean;
   locationUnsupported: boolean;
+  transientRetryable: boolean;
   cooldownMs: number;
 } {
   const rawMsg =
@@ -85,8 +86,15 @@ export function classifyUpstreamFailure(err: unknown): {
     typeof err === 'object' && err !== null && 'status' in err
       ? Number((err as { status?: unknown }).status)
       : NaN;
+  const embeddedCodeMatch = rawMsg.match(/"code"\s*:\s*(\d{3})/);
+  const embeddedCode = embeddedCodeMatch ? Number(embeddedCodeMatch[1]) : NaN;
 
-  const status = Number.isFinite(statusProp) && statusProp >= 400 ? statusProp : 500;
+  const status =
+    Number.isFinite(statusProp) && statusProp >= 400
+      ? statusProp
+      : Number.isFinite(embeddedCode) && embeddedCode >= 400
+        ? embeddedCode
+        : 500;
 
   if (
     lower.includes('user location is not supported') ||
@@ -100,6 +108,7 @@ export function classifyUpstreamFailure(err: unknown): {
       shouldRotateKey: false,
       keyInvalid: false,
       locationUnsupported: true,
+      transientRetryable: false,
       cooldownMs: 5 * 60_000,
     };
   }
@@ -119,6 +128,7 @@ export function classifyUpstreamFailure(err: unknown): {
       shouldRotateKey: true,
       keyInvalid: true,
       locationUnsupported: false,
+      transientRetryable: false,
       cooldownMs: 30 * 60_000,
     };
   }
@@ -139,6 +149,7 @@ export function classifyUpstreamFailure(err: unknown): {
       shouldRotateKey: true,
       keyInvalid: false,
       locationUnsupported: false,
+      transientRetryable: status !== 402,
       cooldownMs: 45_000,
     };
   }
@@ -146,11 +157,16 @@ export function classifyUpstreamFailure(err: unknown): {
   if (
     status === 503 ||
     status === 504 ||
+    status === 502 ||
     status >= 500 ||
     lower.includes('unavailable') ||
+    lower.includes('high demand') ||
+    lower.includes('try again later') ||
     lower.includes('overloaded') ||
     lower.includes('aborted') ||
-    lower.includes('timeout')
+    lower.includes('timeout') ||
+    lower.includes('econnreset') ||
+    lower.includes('fetch failed')
   ) {
     return {
       status,
@@ -158,7 +174,8 @@ export function classifyUpstreamFailure(err: unknown): {
       shouldRotateKey: true,
       keyInvalid: false,
       locationUnsupported: false,
-      cooldownMs: 25_000,
+      transientRetryable: true,
+      cooldownMs: 20_000,
     };
   }
 
@@ -168,6 +185,7 @@ export function classifyUpstreamFailure(err: unknown): {
     shouldRotateKey: false,
     keyInvalid: false,
     locationUnsupported: false,
+    transientRetryable: false,
     cooldownMs: 0,
   };
 }
