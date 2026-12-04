@@ -1127,6 +1127,7 @@ async function startServer() {
     wsAlive.set(ws, true);
     ws.on('pong', () => wsAlive.set(ws, true));
     desktopStore.setViewerCount(wss.clients.size);
+    realLinuxDesktop.setViewerCount(wss.clients.size);
     ws.send(JSON.stringify({ type: 'state', state: desktopStore.getState() }));
     ws.send(
       JSON.stringify({
@@ -1354,6 +1355,7 @@ async function startServer() {
       micClients.delete(ws);
       syncAudioCounts();
       desktopStore.setViewerCount(wss.clients.size);
+      realLinuxDesktop.setViewerCount(wss.clients.size);
     });
   });
 

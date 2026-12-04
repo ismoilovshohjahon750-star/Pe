@@ -19,8 +19,28 @@ const execFileAsync = promisify(execFile);
 const DISPLAY = ':99';
 const SCREEN_W = 1280;
 const SCREEN_H = 720;
+const DESKTOP_BG_HEX = '#000000';
 const JPEG_SOI = Buffer.from([0xff, 0xd8]);
 const JPEG_EOI = Buffer.from([0xff, 0xd9]);
+const FRAME_KEEPALIVE_MS = 6000;
+const FFMPEG_IDLE_GRACE_MS = 15000;
+const LIGHTWEIGHT_CHROMIUM_FLAGS = [
+  '--no-sandbox',
+  '--disable-dev-shm-usage',
+  '--disable-gpu',
+  '--disable-software-rasterizer',
+  '--renderer-process-limit=2',
+  '--disable-extensions',
+  '--disable-sync',
+  '--disable-background-networking',
+  '--disable-background-timer-throttling',
+  '--disable-default-apps',
+  '--no-first-run',
+  '--disable-features=TranslateUI,OptimizationHints',
+  '--disk-cache-size=33554432',
+  '--media-cache-size=16777216',
+  '--js-flags=--max-old-space-size=256',
+];
 
 type StatusListener = (status: LinuxDesktopStatus) => void;
 type FrameListener = (frame: RealAgentFrame) => void;
@@ -50,9 +70,12 @@ class RealLinuxDesktopManager {
   private speakerSubscribers = 0;
   private micActiveClients = 0;
   private micBackpressure = false;
+  private viewerCount = 0;
+  private ffmpegIdleTimer: ReturnType<typeof setTimeout> | null = null;
   private frameTimes: number[] = [];
   private lastBroadcastJpeg: Buffer | null = null;
   private lastBroadcastAt = 0;
+  private lastCapturedAt = 0;
   private cachedScreenRegions: RemoteScreenRegion[] = [];
   private lastRegionsAt = 0;
   private regionsRefreshing = false;
@@ -90,10 +113,48 @@ class RealLinuxDesktopManager {
     for (const fn of this.statusListeners) fn(this.status);
   }
 
+  setViewerCount(count: number): void {
+    const nextCount = Math.max(0, Math.floor(count));
+    this.viewerCount = nextCount;
+
+    if (nextCount > 0) {
+      if (this.ffmpegIdleTimer) {
+        clearTimeout(this.ffmpegIdleTimer);
+        this.ffmpegIdleTimer = null;
+      }
+      if (this.status.running && !this.ffmpegProc) {
+        this.startFfmpegGrabber();
+      }
+      if (this.status.running) {
+        void this.refreshScreenRegions(true);
+      }
+      return;
+    }
+
+    if (this.ffmpegIdleTimer) {
+      clearTimeout(this.ffmpegIdleTimer);
+    }
+    this.ffmpegIdleTimer = setTimeout(() => {
+      this.ffmpegIdleTimer = null;
+      if (this.viewerCount === 0 && this.ffmpegProc) {
+        const proc = this.ffmpegProc;
+        this.ffmpegProc = null;
+        this.frameTimes = [];
+        proc.kill('SIGTERM');
+        if (this.status.fps !== 0) {
+          this.status = { ...this.status, fps: 0 };
+          this.emitStatus();
+        }
+      }
+    }, FFMPEG_IDLE_GRACE_MS);
+    this.ffmpegIdleTimer.unref?.();
+  }
+
   private async refreshScreenRegions(force = false): Promise<void> {
     if (!this.status.running) return;
+    if (!force && this.viewerCount === 0) return;
     const now = Date.now();
-    if (!force && now - this.lastRegionsAt < 600) return;
+    if (!force && now - this.lastRegionsAt < 800) return;
     if (this.regionsRefreshing) return;
     this.regionsRefreshing = true;
     this.lastRegionsAt = now;
@@ -227,9 +288,20 @@ class RealLinuxDesktopManager {
 
   private emitFrame(jpeg: Buffer, force = false): RealAgentFrame {
     const now = Date.now();
-    if (now - this.lastRegionsAt >= 600) {
+    this.lastCapturedAt = now;
+    if (this.viewerCount > 0 && (force || now - this.lastRegionsAt >= 800)) {
       void this.refreshScreenRegions(false);
     }
+
+    const shouldEmit =
+      force ||
+      !this.latestFrame ||
+      shouldBroadcastFrame(this.lastBroadcastJpeg, jpeg, now - this.lastBroadcastAt, FRAME_KEEPALIVE_MS);
+
+    if (!shouldEmit && this.latestFrame) {
+      return this.latestFrame;
+    }
+
     const frame: RealAgentFrame = {
       mimeType: 'image/jpeg',
       width: SCREEN_W,
@@ -241,12 +313,9 @@ class RealLinuxDesktopManager {
       screenRegions: this.cachedScreenRegions,
     };
     this.latestFrame = frame;
-
-    if (force || shouldBroadcastFrame(this.lastBroadcastJpeg, jpeg, now - this.lastBroadcastAt, 2000)) {
-      this.lastBroadcastJpeg = Buffer.from(jpeg);
-      this.lastBroadcastAt = now;
-      for (const fn of this.frameListeners) fn(frame);
-    }
+    this.lastBroadcastJpeg = Buffer.from(jpeg);
+    this.lastBroadcastAt = now;
+    for (const fn of this.frameListeners) fn(frame);
     return frame;
   }
 
@@ -257,7 +326,7 @@ class RealLinuxDesktopManager {
       }
       const tmpSnap = '/tmp/claude_x11_snap.jpg';
       await Promise.all([
-        execFileAsync('scrot', ['-o', '-q', '80', tmpSnap], { env: this.env() }),
+        execFileAsync('scrot', ['-o', '-q', '75', tmpSnap], { env: this.env() }),
         this.refreshScreenRegions(true),
       ]);
       const buf = fs.readFileSync(tmpSnap);
@@ -849,14 +918,7 @@ class RealLinuxDesktopManager {
     }
 
     const startIconPath = path.resolve(process.cwd(), 'src/assets/images/zorin_start_icon.png');
-    const wpPath = fs.existsSync(
-      path.resolve(process.cwd(), 'src/assets/images/zorin_os_wallpaper.jpg'),
-    )
-      ? path.resolve(process.cwd(), 'src/assets/images/zorin_os_wallpaper.jpg')
-      : path.resolve(process.cwd(), 'src/assets/images/win10_hero_wallpaper_1795102455685.jpg');
-
-    const chromiumExec =
-      'chromium --no-sandbox --disable-dev-shm-usage --disable-gpu --disable-software-rasterizer --renderer-process-limit=2';
+    const chromiumExec = `chromium ${LIGHTWEIGHT_CHROMIUM_FLAGS.join(' ')}`;
 
     // Desktop & Start menu app shortcuts
     const shortcuts: Array<{ file: string; name: string; exec: string; icon: string }> = [
@@ -951,7 +1013,7 @@ class RealLinuxDesktopManager {
         '[Configuration]',
         'FontName=DejaVu Sans Mono 10',
         'ColorForeground=#e6edf6',
-        'ColorBackground=#0f1722',
+        'ColorBackground=#070b12',
         'ColorCursor=#15a6f0',
         'ColorSelectionBackground=#1d4ed8',
         'ColorPalette=#0b121e;#f87171;#34d399;#fbbf24;#38bdf8;#a78bfa;#22d3ee;#cbd5e1;#475569;#fca5a5;#6ee7b7;#fde68a;#7dd3fc;#c4b5fd;#67e8f9;#f8fafc',
@@ -1120,11 +1182,11 @@ class RealLinuxDesktopManager {
     fs.writeFileSync(
       '/root/.config/tint2/tint2rc',
       [
-        '# Background 1: Zorin translucent dark glass panel',
+        '# Background 1: Zorin OLED dark glass bottom panel',
         'rounded = 0',
         'border_width = 1',
         'border_sides = T',
-        'background_color = #0b121e 92',
+        'background_color = #070b12 96',
         'border_color = #1e3a5f 100',
         '',
         '# Background 2: Active window pill with Zorin blue bottom indicator',
@@ -1192,18 +1254,17 @@ class RealLinuxDesktopManager {
     fs.mkdirSync('/root/.config/pcmanfm/default', { recursive: true });
     fs.writeFileSync(
       '/root/.config/pcmanfm/default/pcmanfm.conf',
-      ['[config]', 'bm_open_method=0', '[desktop]', 'wallpaper_mode=stretch'].join('\n'),
+      ['[config]', 'bm_open_method=0', '[desktop]', 'wallpaper_mode=color'].join('\n'),
     );
     fs.writeFileSync(
       '/root/.config/pcmanfm/default/desktop-items-0.conf',
       [
         '[*]',
-        fs.existsSync(wpPath) ? 'wallpaper_mode=stretch' : 'wallpaper_mode=color',
+        'wallpaper_mode=color',
         'wallpaper_common=1',
-        ...(fs.existsSync(wpPath) ? [`wallpaper=${wpPath}`] : []),
-        'desktop_bg=#061121',
-        'desktop_fg=#f1f5f9',
-        'desktop_shadow=#020617',
+        `desktop_bg=${DESKTOP_BG_HEX}`,
+        'desktop_fg=#f8fafc',
+        `desktop_shadow=${DESKTOP_BG_HEX}`,
         'desktop_font=DejaVu Sans 9',
         'show_wm_menu=0',
         'show_documents=0',
@@ -1280,13 +1341,13 @@ class RealLinuxDesktopManager {
         }
 
         const env = this.env();
-        // Solid Zorin deep-navy backdrop fallback before pcmanfm paints wallpaper
-        await execFileAsync('xsetroot', ['-solid', '#061121', '-cursor_name', 'left_ptr'], { env }).catch(
+        // Solid pure-black OLED backdrop (#000000) before pcmanfm draws desktop icons
+        await execFileAsync('xsetroot', ['-solid', DESKTOP_BG_HEX, '-cursor_name', 'left_ptr'], { env }).catch(
           () => {},
         );
 
         this.openboxProc = this.spawnSafe('openbox', [], { env, stdio: 'ignore' });
-        await new Promise((r) => setTimeout(r, 300));
+        await new Promise((r) => setTimeout(r, 250));
 
         if (await this.hasBinary('tint2')) {
           this.tint2Proc = this.spawnSafe('tint2', [], { env, stdio: 'ignore' });
@@ -1300,7 +1361,7 @@ class RealLinuxDesktopManager {
           this.spawnSafe(
             'xfce4-terminal',
             [
-              '--geometry=76x16+490+65',
+              '--geometry=82x15+460+60',
               '-e',
               'bash -lc "echo \'Zorin OS Lite (Render Edition) · Ready\'; uname -sr; free -h | awk \'NR<=2{print}\'; exec bash"',
             ],
@@ -1308,7 +1369,9 @@ class RealLinuxDesktopManager {
           );
         }
 
-        this.startFfmpegGrabber();
+        if (this.viewerCount > 0) {
+          this.startFfmpegGrabber();
+        }
 
         this.status = {
           ...this.status,
@@ -1321,12 +1384,17 @@ class RealLinuxDesktopManager {
         // Boot PulseAudio virtual speaker + virtual microphone cleanly in background
         void this.startPulseAudio();
 
-        // Push an immediate frame so UI transitions out of loading state right away
+        // Push immediate + settled boot frames so UI transitions out of loading cleanly
         void this.captureScreenshotFrame(false)
           .then((frame) => {
             for (const fn of this.frameListeners) fn(frame);
           })
           .catch(() => {});
+        setTimeout(() => {
+          if (this.status.running && !this.ffmpegProc) {
+            void this.captureScreenshotFrame(true).catch(() => {});
+          }
+        }, 700).unref?.();
 
         // Install Chromium & Zorin theme packages asynchronously in background if missing
         void this.ensureZorinThemeInstalled();
@@ -1351,15 +1419,16 @@ class RealLinuxDesktopManager {
 
   private startFfmpegGrabber(): void {
     if (this.ffmpegProc) {
-      this.ffmpegProc.kill('SIGTERM');
+      const prev = this.ffmpegProc;
       this.ffmpegProc = null;
+      prev.kill('SIGTERM');
     }
 
     const lowMemEnv = Boolean(
       process.env.RENDER || process.env.RENDER_SERVICE_ID || process.env.LOW_MEMORY_DESKTOP,
     );
-    const fps = lowMemEnv ? '8' : '10';
-    const quality = lowMemEnv ? '11' : '9';
+    const fps = lowMemEnv ? '6' : '8';
+    const quality = lowMemEnv ? '12' : '10';
 
     const ff = this.spawnSafe(
       'ffmpeg',
@@ -1418,7 +1487,7 @@ class RealLinuxDesktopManager {
         const fps = Math.round((this.frameTimes.length / 2) * 10) / 10;
 
         this.emitFrame(jpeg, false);
-        if (Math.abs(this.status.fps - fps) >= 0.5) {
+        if (Math.abs(this.status.fps - fps) >= 1) {
           this.status = { ...this.status, fps };
           this.emitStatus();
         }
@@ -1428,9 +1497,13 @@ class RealLinuxDesktopManager {
     ff.on('exit', () => {
       if (this.status.running && this.ffmpegProc === ff) {
         this.ffmpegProc = null;
-        setTimeout(() => {
-          if (this.status.running) this.startFfmpegGrabber();
-        }, 1000);
+        if (this.viewerCount > 0) {
+          setTimeout(() => {
+            if (this.status.running && this.viewerCount > 0 && !this.ffmpegProc) {
+              this.startFfmpegGrabber();
+            }
+          }, 1000);
+        }
       }
     });
   }
@@ -1634,15 +1707,7 @@ class RealLinuxDesktopManager {
         }
         this.spawnSafe(
           chromeBin,
-          [
-            '--no-sandbox',
-            '--disable-dev-shm-usage',
-            '--disable-gpu',
-            '--disable-software-rasterizer',
-            '--renderer-process-limit=2',
-            '--window-size=1080,630',
-            url,
-          ],
+          [...LIGHTWEIGHT_CHROMIUM_FLAGS, '--window-size=1080,630', url],
           { env, stdio: 'ignore', detached: true },
         ).unref();
         message = `Launched Chromium (${url})`;
@@ -1945,15 +2010,18 @@ class RealLinuxDesktopManager {
 
   async captureScreenshotFrame(fresh = false): Promise<RealAgentFrame> {
     await this.ensureStarted();
-    if (!fresh && this.latestFrame?.data && Date.now() - this.latestFrame.timestamp < 500) {
+    if (!fresh && this.latestFrame?.data && Date.now() - this.lastCapturedAt < 500) {
       return this.latestFrame;
     }
     if (fresh) {
-      await new Promise((r) => setTimeout(r, 140));
+      await new Promise((r) => setTimeout(r, 120));
     }
     try {
       const tmpSnap = '/tmp/claude_x11_snap.jpg';
-      await execFileAsync('scrot', ['-o', '-q', '80', tmpSnap], { env: this.env() });
+      await Promise.all([
+        execFileAsync('scrot', ['-o', '-q', '75', tmpSnap], { env: this.env() }),
+        this.refreshScreenRegions(true),
+      ]);
       const buf = fs.readFileSync(tmpSnap);
       return this.emitFrame(buf, true);
     } catch {
@@ -1982,6 +2050,10 @@ class RealLinuxDesktopManager {
   }
 
   shutdown(): void {
+    if (this.ffmpegIdleTimer) {
+      clearTimeout(this.ffmpegIdleTimer);
+      this.ffmpegIdleTimer = null;
+    }
     this.status = {
       ...this.status,
       running: false,
@@ -1993,14 +2065,15 @@ class RealLinuxDesktopManager {
     this.audioReady = false;
     this.stopSpeakerCapture();
     this.stopMicPlayback();
+    const ff = this.ffmpegProc;
+    this.ffmpegProc = null;
     this.pulseProc?.kill('SIGTERM');
-    this.ffmpegProc?.kill('SIGTERM');
+    ff?.kill('SIGTERM');
     this.pcmanfmProc?.kill('SIGTERM');
     this.tint2Proc?.kill('SIGTERM');
     this.openboxProc?.kill('SIGTERM');
     this.xvfbProc?.kill('SIGTERM');
     this.pulseProc = null;
-    this.ffmpegProc = null;
     this.pcmanfmProc = null;
     this.tint2Proc = null;
     this.openboxProc = null;

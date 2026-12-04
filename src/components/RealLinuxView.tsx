@@ -390,7 +390,7 @@ export function RealLinuxView({
       tabIndex={0}
       onKeyDown={handleKeyDown}
       aria-label="Linux Desktop Screen"
-      className="relative flex-1 min-h-0 w-full flex items-center justify-center bg-[#03060C] overflow-hidden focus:outline-none"
+      className="relative flex-1 min-h-0 w-full flex items-center justify-center bg-black overflow-hidden focus:outline-none"
     >
       {frame?.data ? (
         <>
@@ -398,7 +398,7 @@ export function RealLinuxView({
             src={`data:${frame.mimeType};base64,${frame.data}`}
             alt="Debian 12 Linux X11 desktop live stream"
             draggable={false}
-            decoding="sync"
+            decoding="async"
             style={{
               width: `${fitW}px`,
               height: `${fitH}px`,

@@ -315,8 +315,7 @@ export default function App() {
 
         socket.onopen = () => {
           if (!active) return;
-          syncLinuxFrame();
-          syncRealAgentFrame();
+          lastWsFrameAtRef.current = Date.now();
           if (linuxSpeakerEnabledRef.current) {
             socket.send(JSON.stringify({ type: 'user:linux_audio_subscribe', enabled: true }));
           }
@@ -381,15 +380,17 @@ export default function App() {
       if (!active || document.visibilityState !== 'visible') return;
       if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
         syncLinuxFrame();
-        syncRealAgentFrame();
+        if (executionTargetRef.current === 'real-win10') {
+          syncRealAgentFrame();
+        }
         connect();
-      } else if (Date.now() - lastWsFrameAtRef.current > 3500) {
+      } else if (Date.now() - lastWsFrameAtRef.current > 8000) {
         syncLinuxFrame();
         if (executionTargetRef.current === 'real-win10') {
           syncRealAgentFrame();
         }
       }
-    }, 1500);
+    }, 2500);
 
     return () => {
       active = false;
