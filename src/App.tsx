@@ -86,7 +86,8 @@ export default function App() {
   const executionTargetRef = useRef<ExecutionTarget>('linux');
   const jarvisSyncTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const linuxAudioHandlerRef = useRef<((chunk: { sampleRate: number; channels: number; data: string }) => void) | null>(null);
-  const linuxSpeakerEnabledRef = useRef<boolean>(false);
+  const linuxSpeakerEnabledRef = useRef<boolean>(true);
+  const linuxMicEnabledRef = useRef<boolean>(false);
   executionTargetRef.current = executionTarget;
 
   const resetClientSession = useCallback(() => {
@@ -318,6 +319,9 @@ export default function App() {
           syncRealAgentFrame();
           if (linuxSpeakerEnabledRef.current) {
             socket.send(JSON.stringify({ type: 'user:linux_audio_subscribe', enabled: true }));
+          }
+          if (linuxMicEnabledRef.current) {
+            socket.send(JSON.stringify({ type: 'user:linux_mic_state', enabled: true }));
           }
         };
 
@@ -665,6 +669,7 @@ export default function App() {
               sendWs({ type: 'user:linux_audio_subscribe', enabled });
             }}
             onMicStateChange={(enabled) => {
+              linuxMicEnabledRef.current = enabled;
               sendWs({ type: 'user:linux_mic_state', enabled });
             }}
             onMicAudio={(data) => {

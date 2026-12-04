@@ -77,10 +77,10 @@ export function RealLinuxView({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mobileInputRef = useRef<HTMLInputElement | null>(null);
   const [keyboardFocused, setKeyboardFocused] = useState(false);
-  const [speakerEnabled, setSpeakerEnabled] = useState(false);
+  const [speakerEnabled, setSpeakerEnabled] = useState(true);
   const [micEnabled, setMicEnabled] = useState(false);
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
-  const speakerEnabledRef = useRef(false);
+  const speakerEnabledRef = useRef(true);
   const speakerCtxRef = useRef<AudioContext | null>(null);
   const nextPlayTimeRef = useRef(0);
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -88,8 +88,16 @@ export function RealLinuxView({
   const micProcRef = useRef<ScriptProcessorNode | null>(null);
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const micGainRef = useRef<GainNode | null>(null);
+
+  const registerAudioHandlerRef = useRef(registerAudioHandler);
+  registerAudioHandlerRef.current = registerAudioHandler;
+  const onSpeakerToggleRef = useRef(onSpeakerToggle);
+  onSpeakerToggleRef.current = onSpeakerToggle;
+  const onMicStateChangeRef = useRef(onMicStateChange);
+  onMicStateChangeRef.current = onMicStateChange;
   const onMicAudioRef = useRef(onMicAudio);
   onMicAudioRef.current = onMicAudio;
+
   const prevPortraitRef = useRef(false);
   const [boxSize, setBoxSize] = useState({ width: 1280, height: 720 });
 
@@ -98,6 +106,27 @@ export function RealLinuxView({
     setTimeout(() => {
       setAudioNotice((cur) => (cur === msg ? null : cur));
     }, 3500);
+  }, []);
+
+  const ensureSpeakerAudioContext = useCallback((): AudioContext | null => {
+    if (typeof window === 'undefined') return null;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+
+    if (!speakerCtxRef.current || speakerCtxRef.current.state === 'closed') {
+      try {
+        speakerCtxRef.current = new AudioCtx({ latencyHint: 'interactive' });
+      } catch {
+        speakerCtxRef.current = new AudioCtx();
+      }
+      nextPlayTimeRef.current = speakerCtxRef.current.currentTime + 0.05;
+    }
+    if (speakerCtxRef.current.state === 'suspended') {
+      void speakerCtxRef.current.resume().catch(() => {});
+    }
+    return speakerCtxRef.current;
   }, []);
 
   const stopMicCapture = useCallback(() => {
@@ -125,8 +154,8 @@ export function RealLinuxView({
       micCtxRef.current = null;
     }
     setMicEnabled(false);
-    onMicStateChange?.(false);
-  }, [onMicStateChange]);
+    onMicStateChangeRef.current?.(false);
+  }, []);
 
   const stopSpeakerPlayback = useCallback(() => {
     speakerEnabledRef.current = false;
@@ -136,18 +165,38 @@ export function RealLinuxView({
       void speakerCtxRef.current.close().catch(() => {});
       speakerCtxRef.current = null;
     }
-    onSpeakerToggle?.(false);
-  }, [onSpeakerToggle]);
+    onSpeakerToggleRef.current?.(false);
+  }, []);
+
+  // Auto-subscribe Zorin OS speaker stream and unlock AudioContext on first user gesture
+  useEffect(() => {
+    onSpeakerToggleRef.current?.(true);
+
+    const unlockOnGesture = () => {
+      if (!speakerEnabledRef.current) return;
+      ensureSpeakerAudioContext();
+    };
+    window.addEventListener('pointerdown', unlockOnGesture, { passive: true });
+    window.addEventListener('touchend', unlockOnGesture, { passive: true });
+    window.addEventListener('click', unlockOnGesture, { passive: true });
+    window.addEventListener('keydown', unlockOnGesture, { passive: true });
+
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnGesture);
+      window.removeEventListener('touchend', unlockOnGesture);
+      window.removeEventListener('click', unlockOnGesture);
+      window.removeEventListener('keydown', unlockOnGesture);
+    };
+  }, [ensureSpeakerAudioContext]);
 
   useEffect(() => {
-    if (!registerAudioHandler) return;
-    registerAudioHandler((packet) => {
+    const reg = registerAudioHandlerRef.current;
+    if (!reg) return;
+    reg((packet) => {
       if (!speakerEnabledRef.current) return;
-      const ctx = speakerCtxRef.current;
-      if (!ctx) return;
-      if (ctx.state === 'suspended') {
-        void ctx.resume().catch(() => {});
-      }
+      const ctx = ensureSpeakerAudioContext();
+      if (!ctx || ctx.state !== 'running') return;
+
       const samples = base64ToFloat32Pcm(packet.data);
       if (samples.length === 0) return;
 
@@ -160,15 +209,18 @@ export function RealLinuxView({
       src.connect(ctx.destination);
 
       const now = ctx.currentTime;
-      if (nextPlayTimeRef.current < now || nextPlayTimeRef.current > now + 0.35) {
-        nextPlayTimeRef.current = now + 0.04;
+      if (nextPlayTimeRef.current < now - 0.02 || nextPlayTimeRef.current > now + 0.45) {
+        nextPlayTimeRef.current = now + 0.05;
+      } else if (nextPlayTimeRef.current < now) {
+        nextPlayTimeRef.current = now + 0.005;
       }
       src.start(nextPlayTimeRef.current);
       nextPlayTimeRef.current += audioBuffer.duration;
     });
-    return () => registerAudioHandler(null);
-  }, [registerAudioHandler]);
+    return () => registerAudioHandlerRef.current?.(null);
+  }, [ensureSpeakerAudioContext]);
 
+  // Clean up Speaker & Mic only when RealLinuxView truly unmounts
   useEffect(() => {
     return () => {
       stopSpeakerPlayback();
@@ -181,23 +233,14 @@ export function RealLinuxView({
       stopSpeakerPlayback();
       return;
     }
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) {
+    speakerEnabledRef.current = true;
+    setSpeakerEnabled(true);
+    const ctx = ensureSpeakerAudioContext();
+    if (!ctx) {
       showAudioNotice('Brauzer audio ijroni qo‘llamaydi.');
       return;
     }
-    let ctx: AudioContext;
-    try {
-      ctx = new AudioCtx({ latencyHint: 'interactive' });
-    } catch {
-      ctx = new AudioCtx();
-    }
-    speakerCtxRef.current = ctx;
-    nextPlayTimeRef.current = ctx.currentTime + 0.04;
-    void ctx.resume().catch(() => {});
-    speakerEnabledRef.current = true;
-    setSpeakerEnabled(true);
-    onSpeakerToggle?.(true);
+    onSpeakerToggleRef.current?.(true);
   };
 
   const handleToggleMic = async () => {
@@ -209,7 +252,9 @@ export function RealLinuxView({
       showAudioNotice('Mikrofon faqat HTTPS yoki localhost muhitida ishlaydi.');
       return;
     }
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) {
       showAudioNotice('Brauzer AudioContext ni qo‘llamaydi.');
       return;
@@ -250,7 +295,7 @@ export function RealLinuxView({
       micProcRef.current = processor;
       micGainRef.current = silentGain;
       setMicEnabled(true);
-      onMicStateChange?.(true);
+      onMicStateChangeRef.current?.(true);
     } catch {
       stopMicCapture();
       showAudioNotice('Mikrofonga ruxsat berilmadi yoki qurilma topilmadi.');
