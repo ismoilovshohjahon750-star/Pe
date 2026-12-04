@@ -1,0 +1,157 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Authenticated user identity and workspace profile for allowlisted operators",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified email address",
+          "minLength": 5,
+          "maxLength": 120
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Display full name of the operator",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "preferredTarget": {
+          "type": "string",
+          "enum": ["linux", "real-win10"],
+          "description": "Default desktop environment"
+        },
+        "language": {
+          "type": "string",
+          "enum": ["uz", "en", "ru"],
+          "description": "Preferred UI and J.A.R.V.I.S. language"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": ["uid", "email", "fullName", "preferredTarget", "language", "createdAt", "updatedAt"]
+    },
+    "UserPreference": {
+      "title": "User Personalization Preferences",
+      "description": "Personalized J.A.R.V.I.S. assistant tone, greeting, theme, and quick prompts per user",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Owner UID matching parent user document",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "preferredTarget": {
+          "type": "string",
+          "enum": ["linux", "real-win10"],
+          "description": "Preferred desktop screen target"
+        },
+        "assistantGreeting": {
+          "type": "string",
+          "description": "Custom J.A.R.V.I.S. greeting",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "responseTone": {
+          "type": "string",
+          "enum": ["jarvis", "concise", "technical"],
+          "description": "Preferred J.A.R.V.I.S. response style"
+        },
+        "themeAccent": {
+          "type": "string",
+          "enum": ["cyan", "emerald", "violet"],
+          "description": "Accent color theme"
+        },
+        "autoOpenJarvis": {
+          "type": "boolean",
+          "description": "Whether J.A.R.V.I.S. opens automatically after sign-in"
+        },
+        "quickPrompts": {
+          "type": "array",
+          "description": "Bounded list of up to 8 saved quick prompts"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "preferredTarget", "assistantGreeting", "responseTone", "themeAccent", "autoOpenJarvis", "createdAt", "updatedAt"]
+    },
+    "UserNote": {
+      "title": "User Workspace Note",
+      "description": "Saved user prompt template, workspace note, or task preset",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "category": {
+          "type": "string",
+          "enum": ["task", "command", "note"]
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerUid", "title", "content", "category", "pinned", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user profile document gated to allowlisted verified operators"
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/UserPreference" },
+      "description": "Personalized J.A.R.V.I.S. & desktop preferences under a verified user"
+    },
+    "/users/{userId}/notes/{noteId}": {
+      "schema": { "$ref": "#/entities/UserNote" },
+      "description": "Personal saved prompts and task notes belonging to the owning user"
+    }
+  }
+}

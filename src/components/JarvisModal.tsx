@@ -44,6 +44,9 @@ type VoicePhase = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking
 interface JarvisModalProps {
   open: boolean;
   onClose: () => void;
+  userGreeting?: string;
+  quickPrompts?: string[];
+  pendingPrompt?: { id: number; text: string } | null;
   onToolActivity?: (event: { type: 'tool_start' | 'tool_done' | 'done'; tool?: string }) => void;
 }
 
@@ -104,7 +107,14 @@ function getPhaseUzbekLabel(phase: JarvisTaskSessionState['phase']): string {
   }
 }
 
-export function JarvisModal({ open, onClose, onToolActivity }: JarvisModalProps) {
+export function JarvisModal({
+  open,
+  onClose,
+  userGreeting,
+  quickPrompts,
+  pendingPrompt,
+  onToolActivity,
+}: JarvisModalProps) {
   const [mode, setMode] = useState<JarvisAssistantMode>('chat');
   const [expanded, setExpanded] = useState(false);
 
@@ -251,6 +261,13 @@ export function JarvisModal({ open, onClose, onToolActivity }: JarvisModalProps)
       }
     };
   }, [stopLiveMode]);
+
+  useEffect(() => {
+    if (pendingPrompt?.text) {
+      setMode('chat');
+      setInput(pendingPrompt.text);
+    }
+  }, [pendingPrompt]);
 
   const ensureAudioContextUnlocked = useCallback((): AudioContext | null => {
     const AudioCtx =
@@ -1234,10 +1251,29 @@ export function JarvisModal({ open, onClose, onToolActivity }: JarvisModalProps)
                 className="flex-1 min-h-0 overflow-y-auto win10-scroll px-3.5 py-2 space-y-2"
               >
                 {messages.length === 0 && !liveMode && (
-                  <div className="h-full flex items-center justify-center text-center px-4">
+                  <div className="h-full flex flex-col items-center justify-center text-center px-4 gap-2.5">
+                    {userGreeting && (
+                      <p className="text-xs font-medium text-cyan-100/95 leading-relaxed">
+                        {userGreeting}
+                      </p>
+                    )}
                     <p className="text-[11px] text-white/55 leading-relaxed">
                       Oddiy savollar va tezkor buyruqlar uchun <span className="text-white/85 font-medium">Chat</span>, murakkab sayt va loyihalar uchun <span className="text-cyan-200 font-medium">Task</span> rejimidan foydalaning.
                     </p>
+                    {quickPrompts && quickPrompts.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+                        {quickPrompts.slice(0, 4).map((qp) => (
+                          <button
+                            key={qp}
+                            type="button"
+                            onClick={() => setInput(qp)}
+                            className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-[10px] text-white/85 cursor-pointer transition-colors"
+                          >
+                            {qp}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 

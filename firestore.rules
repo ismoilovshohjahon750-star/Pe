@@ -1,0 +1,224 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOperator() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() in [
+          'husniddinbohodirov22@gmail.com',
+          'ismoilovshohjahon750@gmail.com'
+        ];
+    }
+
+    function isOwner(userId) {
+      return isVerifiedOperator() && request.auth.uid == userId;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'preferredTarget', 'language', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'fullName', 'preferredTarget', 'language', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        data.uid == userId &&
+        data.email is string &&
+        data.email.size() >= 5 &&
+        data.email.size() <= 120 &&
+        data.email.lower() == request.auth.token.email.lower() &&
+        data.fullName is string &&
+        data.fullName.size() >= 1 &&
+        data.fullName.size() <= 80 &&
+        data.preferredTarget is string &&
+        data.preferredTarget in ['linux', 'real-win10'] &&
+        data.language is string &&
+        data.language in ['uz', 'en', 'ru'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPromptItem(val) {
+      return val is string && val.size() >= 1 && val.size() <= 200;
+    }
+
+    function isValidQuickPrompts(listVal) {
+      return listVal is list &&
+        listVal.size() <= 8 &&
+        (listVal.size() < 1 || isValidPromptItem(listVal[0])) &&
+        (listVal.size() < 2 || isValidPromptItem(listVal[1])) &&
+        (listVal.size() < 3 || isValidPromptItem(listVal[2])) &&
+        (listVal.size() < 4 || isValidPromptItem(listVal[3])) &&
+        (listVal.size() < 5 || isValidPromptItem(listVal[4])) &&
+        (listVal.size() < 6 || isValidPromptItem(listVal[5])) &&
+        (listVal.size() < 7 || isValidPromptItem(listVal[6])) &&
+        (listVal.size() < 8 || isValidPromptItem(listVal[7]));
+    }
+
+    function isValidUserPreference(data) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'preferredTarget',
+          'assistantGreeting',
+          'responseTone',
+          'themeAccent',
+          'autoOpenJarvis',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid',
+          'preferredTarget',
+          'assistantGreeting',
+          'responseTone',
+          'themeAccent',
+          'autoOpenJarvis',
+          'quickPrompts',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.preferredTarget is string &&
+        data.preferredTarget in ['linux', 'real-win10'] &&
+        data.assistantGreeting is string &&
+        data.assistantGreeting.size() >= 1 &&
+        data.assistantGreeting.size() <= 160 &&
+        data.responseTone is string &&
+        data.responseTone in ['jarvis', 'concise', 'technical'] &&
+        data.themeAccent is string &&
+        data.themeAccent in ['cyan', 'emerald', 'violet'] &&
+        data.autoOpenJarvis is bool &&
+        (!('quickPrompts' in data) || isValidQuickPrompts(data.quickPrompts)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserNote(data) {
+      return data.keys().hasAll(['ownerUid', 'title', 'content', 'category', 'pinned', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerUid', 'title', 'content', 'category', 'pinned', 'createdAt', 'updatedAt']) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == request.auth.uid &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 120 &&
+        data.content is string &&
+        data.content.size() >= 1 &&
+        data.content.size() <= 2000 &&
+        data.category is string &&
+        data.category in ['task', 'command', 'note'] &&
+        data.pinned is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+    match /users/{userId} {
+      // Strictly isolate PII per owner; never allow collection-wide list queries
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'preferredTarget', 'language', 'updatedAt']);
+
+      allow delete: if false;
+
+      match /preferences/{prefId} {
+        allow get: if isValidId(userId) && isValidId(prefId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerUid == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(prefId) &&
+          isOwner(userId) &&
+          isValidUserPreference(incoming()) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isValidId(prefId) &&
+          isOwner(userId) &&
+          isValidUserPreference(incoming()) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'preferredTarget',
+            'assistantGreeting',
+            'responseTone',
+            'themeAccent',
+            'autoOpenJarvis',
+            'quickPrompts',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isValidId(prefId) && isOwner(userId);
+      }
+
+      match /notes/{noteId} {
+        allow get: if isValidId(userId) && isValidId(noteId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerUid == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(noteId) &&
+          isOwner(userId) &&
+          isValidUserNote(incoming()) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isValidId(noteId) &&
+          isOwner(userId) &&
+          isValidUserNote(incoming()) &&
+          exists(/databases/$(database)/documents/users/$(userId)) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title',
+            'content',
+            'category',
+            'pinned',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isValidId(noteId) && isOwner(userId);
+      }
+    }
+  }
+}

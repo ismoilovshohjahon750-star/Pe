@@ -2,6 +2,7 @@ import { classifyUpstreamFailure } from './aiProviders.ts';
 import {
   executeDesktopTool,
   formatGeminiError,
+  formatUserPersonalizationContext,
   generateStructuredJsonWithFailover,
   getActiveScreenEnvironment,
   hasAnyAiProviderKey,
@@ -9,6 +10,7 @@ import {
   type ExecutedDesktopResult,
   type ToolExecutionCallback,
 } from './jarvis.ts';
+import type { UserPersonalizationSettings } from '../desktop/authTypes.ts';
 import type {
   JarvisTaskSessionState,
   JarvisTaskStreamEvent,
@@ -61,6 +63,7 @@ const defaultTaskDeps: TaskAgentDeps = {
 interface InternalTaskSession extends JarvisTaskSessionState {
   revisionNotes: string[];
   abortController: AbortController | null;
+  userContext?: Partial<UserPersonalizationSettings> | null;
 }
 
 interface ClarificationAnalysisResult {
@@ -248,7 +251,10 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
     }
   };
 
-  async function analyzeClarification(goal: string): Promise<ClarificationAnalysisResult> {
+  async function analyzeClarification(
+    goal: string,
+    userContext?: Partial<UserPersonalizationSettings> | null,
+  ): Promise<ClarificationAnalysisResult> {
     const forceAsk = shouldRequireClarification(goal);
     try {
       const analysis = await deps.generateJson<ClarificationAnalysisResult>({
@@ -256,7 +262,8 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
           'Sen J.A.R.V.I.S. avtonom task agentisan (shoh_tech yaratgan). Foydalanuvchi vazifasini tahlil qilib, kod yozishdan oldin aniqlashtiruvchi savollar kerakmi-yo‘qmi hal qil. ' +
           'QOIDALAR: 1) Agar foydalanuvchi umumiy qilib "web sayt qil", "ilova yasab ber", "sayt kerak" kabi qisqa/umumiy topshiriq bersa, albatta needsClarification: true qaytarib, aniq qanday sayt/ilova, brend nomi, bo‘limlar, dizayn uslubi va tili haqida 2-4 ta qisqa o‘zbekcha savol va tezkor variantlar (options) ber. ' +
           '2) Agar hamma talablar allaqachon batafsil berilgan bo‘lsa, needsClarification: false va 4-5 ta planTitles qaytar. ' +
-          'Javob FAQAT JSON formatida: { "needsClarification": boolean, "summary": string, "questions": [{ "id": string, "question": string, "options": string[], "placeholder": string }], "planTitles": string[] }',
+          'Javob FAQAT JSON formatida: { "needsClarification": boolean, "summary": string, "questions": [{ "id": string, "question": string, "options": string[], "placeholder": string }], "planTitles": string[] }' +
+          formatUserPersonalizationContext(userContext),
         prompt: `Foydalanuvchi topshirig‘i: "${goal}"`,
       });
 
@@ -497,7 +504,8 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
           '4) `browser_navigate(url: "http://127.0.0.1:<port>/")` bilan brauzerda och, `wait(ms: 2500)` kut.\n' +
           '5) ALBATTA `desktop_screenshot()` chaqirib ekranda sahifa qanday ko‘rinayotganini ko‘zing bilan tekshir!\n' +
           '6) Agar skrinshotda sahifa ochilmagan bo‘lsa, xato chiqsa yoki dizayn yomon ko‘rinsa, hozirning o‘zida kodni tuzat, serverni qayta ishga tushir va yana `desktop_screenshot()` ol!\n' +
-          '7) Yakunda foydalanuvchiga o‘zbek tilida qisqa va aniq hisobot ber: qaysi fayllar yaratildi/o‘zgartirildi, Node.js URL qaysi va skrinshotda nima ko‘rindi.';
+          '7) Yakunda foydalanuvchiga o‘zbek tilida qisqa va aniq hisobot ber: qaysi fayllar yaratildi/o‘zgartirildi, Node.js URL qaysi va skrinshotda nima ko‘rindi.' +
+          formatUserPersonalizationContext(session.userContext);
 
         const roundPrompt = [
           `ASOSIY TOPSHIRIQ:\n${session.enrichedSpec}`,
@@ -692,6 +700,7 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
     async startTask(
       goal: string,
       onEvent?: (event: JarvisTaskStreamEvent) => void,
+      userContext?: Partial<UserPersonalizationSettings> | null,
     ): Promise<JarvisTaskSessionState> {
       const cleanGoal = String(goal || '').trim();
       if (!cleanGoal) {
@@ -721,12 +730,13 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         filesChanged: [],
         revisionNotes: [],
         abortController: null,
+        userContext,
       };
       sessions.set(id, session);
       pushTimeline(session, 'info', `Yangi vazifa qabul qilindi: "${cleanGoal}"`);
       onEvent?.({ type: 'snapshot', task: toPublicState(session) });
 
-      const analysis = await analyzeClarification(cleanGoal);
+      const analysis = await analyzeClarification(cleanGoal, userContext);
       if (analysis.needsClarification) {
         session.clarificationSummary = analysis.summary;
         session.questions = analysis.questions;

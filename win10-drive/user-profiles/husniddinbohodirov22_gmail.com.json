@@ -1,0 +1,19 @@
+{
+  "settings": {
+    "email": "husniddinbohodirov22@gmail.com",
+    "fullName": "Bahodirov Husniddin",
+    "preferredTarget": "linux",
+    "language": "uz",
+    "assistantGreeting": "Salom, Bahodirov Husniddin! Barcha tizimlar sizga moslashtirilgan, Janob.",
+    "responseTone": "jarvis",
+    "themeAccent": "cyan",
+    "autoOpenJarvis": false,
+    "quickPrompts": [
+      "Terminalni och va tizim holatini tekshir",
+      "Brauzerda zamonaviy landing sayt yarat",
+      "Real Windows PC ulanish holatini ko‘rsat"
+    ],
+    "updatedAt": "2026-12-04T12:00:36.184Z"
+  },
+  "notes": []
+}

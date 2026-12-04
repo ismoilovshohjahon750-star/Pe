@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Cpu, Plug, Settings } from 'lucide-react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { Cpu, LogOut, Plug, Settings, User } from 'lucide-react';
 import { LIQUID_PILL_BTN } from './components/liquidGlass.ts';
 import { JarvisModal } from './components/JarvisModal.tsx';
 import { McpConnectModal } from './components/McpConnectModal.tsx';
 import { PcConnectModal } from './components/PcConnectModal.tsx';
 import { SettingsModal } from './components/SettingsModal.tsx';
+import { SiteAuthGate, type AuthSuccessPayload } from './components/SiteAuthGate.tsx';
 import { RealLinuxView } from './components/RealLinuxView.tsx';
 import { RealWin10View } from './components/RealWin10View.tsx';
+import type {
+  AuthenticatedOperator,
+  UserPersonalizationSettings,
+  WorkspaceNoteItem,
+} from './desktop/authTypes.ts';
 import {
   createInitialLinuxStatus,
   createInitialRealAgentStatus,
@@ -16,8 +23,50 @@ import {
   type RealAgentFrame,
   type RealAgentStatus,
 } from './desktop/bridge.ts';
+import {
+  auth,
+  deleteUserNoteFromFirestore,
+  isAllowedOperatorEmail,
+  savePreferencesToFirestore,
+  saveUserNoteToFirestore,
+  signOutFirebase,
+  subscribeToUserNotes,
+  syncProfileAndPrefsFromFirestore,
+} from './firebase.ts';
+import {
+  authFetch,
+  getSiteAuthToken,
+  setOnUnauthorized,
+  setSiteAuthToken,
+} from './utils/siteAuthClient.ts';
+
+function buildFallbackPersonalization(op: AuthenticatedOperator): UserPersonalizationSettings {
+  return {
+    email: op.email,
+    fullName: op.fullName,
+    preferredTarget: 'linux',
+    language: 'uz',
+    assistantGreeting: `Salom, ${op.fullName}! Barcha tizimlar sizga moslashtirilgan, Janob.`,
+    responseTone: 'jarvis',
+    themeAccent: 'cyan',
+    autoOpenJarvis: false,
+    quickPrompts: [
+      'Terminalni och va tizim holatini tekshir',
+      'Brauzerda zamonaviy landing sayt yarat',
+      'Real Windows PC ulanish holatini ko‘rsat',
+    ],
+    updatedAt: new Date().toISOString(),
+  };
+}
 
 export default function App() {
+  const [operator, setOperator] = useState<AuthenticatedOperator | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [userSettings, setUserSettings] = useState<UserPersonalizationSettings | null>(null);
+  const [userNotes, setUserNotes] = useState<WorkspaceNoteItem[]>([]);
+  const [firebaseSyncActive, setFirebaseSyncActive] = useState(false);
+  const [pendingPrompt, setPendingPrompt] = useState<{ id: number; text: string } | null>(null);
+
   const [linuxStatus, setLinuxStatus] = useState<LinuxDesktopStatus>(() =>
     createInitialLinuxStatus(),
   );
@@ -38,8 +87,151 @@ export default function App() {
   const jarvisSyncTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   executionTargetRef.current = executionTarget;
 
+  const resetClientSession = useCallback(() => {
+    setSiteAuthToken(null);
+    setOperator(null);
+    setUserSettings(null);
+    setUserNotes([]);
+    setFirebaseSyncActive(false);
+    setMcpModalOpen(false);
+    setPcModalOpen(false);
+    setSettingsModalOpen(false);
+    setJarvisOpen(false);
+    wsRef.current?.close();
+    wsRef.current = null;
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    const token = getSiteAuthToken();
+    if (token) {
+      void fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      }).catch(() => {});
+    }
+    void signOutFirebase();
+    resetClientSession();
+  }, [resetClientSession]);
+
+  const applyAuthenticatedPayload = useCallback((payload: AuthSuccessPayload) => {
+    setSiteAuthToken(payload.token);
+    setOperator(payload.user);
+    const nextSettings =
+      payload.profile?.settings || buildFallbackPersonalization(payload.user);
+    setUserSettings(nextSettings);
+    setUserNotes(payload.profile?.notes || []);
+    setExecutionTarget(nextSettings.preferredTarget || 'linux');
+    if (nextSettings.autoOpenJarvis) {
+      setJarvisOpen(true);
+    }
+    void authFetch('/api/real-win10/target', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: nextSettings.preferredTarget || 'linux' }),
+    }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    setOnUnauthorized(() => {
+      resetClientSession();
+    });
+    return () => setOnUnauthorized(null);
+  }, [resetClientSession]);
+
+  // Restore Firebase Google session if already signed in and allowlisted
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
+      if (!active) return;
+      if (!fbUser) {
+        setAuthReady(true);
+        return;
+      }
+      if (!fbUser.email || !fbUser.emailVerified || !isAllowedOperatorEmail(fbUser.email)) {
+        void signOutFirebase();
+        setAuthReady(true);
+        return;
+      }
+      if (getSiteAuthToken()) {
+        setAuthReady(true);
+        return;
+      }
+      void fbUser
+        .getIdToken()
+        .then((idToken) =>
+          fetch('/api/auth/google', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ idToken }),
+          }),
+        )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: AuthSuccessPayload | null) => {
+          if (active && data?.token && data?.user) {
+            applyAuthenticatedPayload(data);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setAuthReady(true);
+        });
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [applyAuthenticatedPayload]);
+
+  // Firestore real-time sync when authenticated via Firebase UID
+  useEffect(() => {
+    const uid = operator?.firebaseUid;
+    if (!operator || !uid || !auth.currentUser || auth.currentUser.uid !== uid) {
+      setFirebaseSyncActive(false);
+      return;
+    }
+
+    let active = true;
+    const fallback = userSettings || buildFallbackPersonalization(operator);
+    void syncProfileAndPrefsFromFirestore(uid, operator.email, fallback)
+      .then((synced) => {
+        if (!active) return;
+        setFirebaseSyncActive(true);
+        setUserSettings(synced);
+        setExecutionTarget(synced.preferredTarget);
+        if (synced.autoOpenJarvis) {
+          setJarvisOpen(true);
+        }
+        void authFetch('/api/user/profile', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(synced),
+        }).catch(() => {});
+      })
+      .catch((err) => {
+        console.error('Firestore profile sync failed:', err);
+      });
+
+    const unsubNotes = subscribeToUserNotes(
+      uid,
+      (notes) => {
+        if (active) setUserNotes(notes);
+      },
+      (err) => {
+        console.error('Firestore notes listener error:', err);
+      },
+    );
+
+    return () => {
+      active = false;
+      unsubNotes();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [operator?.email, operator?.firebaseUid]);
+
   const syncLinuxFrame = useCallback(() => {
-    fetch('/api/linux/frame', { cache: 'no-store' })
+    if (!getSiteAuthToken()) return;
+    authFetch('/api/linux/frame', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { status?: LinuxDesktopStatus; frame?: RealAgentFrame | null } | null) => {
         if (!data) return;
@@ -52,7 +244,8 @@ export default function App() {
   }, []);
 
   const syncRealAgentFrame = useCallback(() => {
-    fetch('/api/real-win10/frame', { cache: 'no-store' })
+    if (!getSiteAuthToken()) return;
+    authFetch('/api/real-win10/frame', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: {
         status?: RealAgentStatus;
@@ -73,10 +266,14 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!operator) return;
+    const token = getSiteAuthToken();
+    if (!token) return;
+
     let active = true;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
-    fetch('/api/linux/status', { cache: 'no-store' })
+    authFetch('/api/linux/status', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { status?: LinuxDesktopStatus; frame?: RealAgentFrame | null } | null) => {
         if (!active || !data) return;
@@ -87,7 +284,7 @@ export default function App() {
       })
       .catch(() => {});
 
-    fetch('/api/real-win10/status', { cache: 'no-store' })
+    authFetch('/api/real-win10/status', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { target?: ExecutionTarget; agent?: RealAgentStatus } | null) => {
         if (!active || !data) return;
@@ -100,13 +297,17 @@ export default function App() {
 
     const connect = () => {
       if (!active || typeof WebSocket === 'undefined') return;
+      const currentToken = getSiteAuthToken();
+      if (!currentToken) return;
       const existing = wsRef.current;
       if (existing && (existing.readyState === WebSocket.OPEN || existing.readyState === WebSocket.CONNECTING)) {
         return;
       }
       try {
         const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const socket = new WebSocket(`${proto}//${window.location.host}/ws`);
+        const socket = new WebSocket(
+          `${proto}//${window.location.host}/ws?token=${encodeURIComponent(currentToken)}`,
+        );
         wsRef.current = socket;
 
         socket.onopen = () => {
@@ -146,7 +347,9 @@ export default function App() {
         socket.onclose = () => {
           if (!active) return;
           wsRef.current = null;
-          reconnectTimer = setTimeout(connect, 3000);
+          if (getSiteAuthToken()) {
+            reconnectTimer = setTimeout(connect, 3000);
+          }
         };
 
         socket.onerror = () => {
@@ -180,7 +383,7 @@ export default function App() {
       if (jarvisSyncTimerRef.current) clearInterval(jarvisSyncTimerRef.current);
       wsRef.current?.close();
     };
-  }, [syncLinuxFrame, syncRealAgentFrame]);
+  }, [operator, syncLinuxFrame, syncRealAgentFrame]);
 
   const sendWs = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
@@ -190,7 +393,7 @@ export default function App() {
     }
     const actionType = String(payload.type || '');
     if (actionType.startsWith('user:linux_') || actionType.startsWith('user:real_')) {
-      void fetch('/api/desktop/input', {
+      void authFetch('/api/desktop/input', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -214,7 +417,7 @@ export default function App() {
 
   const switchTarget = async (next: ExecutionTarget) => {
     setExecutionTarget(next);
-    await fetch('/api/real-win10/target', {
+    await authFetch('/api/real-win10/target', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ target: next }),
@@ -222,7 +425,7 @@ export default function App() {
   };
 
   const unlockRealPc = async (payload: { pin?: string; wake?: boolean; sas?: boolean }) => {
-    const res = await fetch('/api/desktop/input', {
+    const res = await authFetch('/api/desktop/input', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -253,7 +456,7 @@ export default function App() {
 
   const disconnectRealPc = async (): Promise<boolean> => {
     try {
-      const res = await fetch('/api/real-win10/disconnect', { method: 'POST' });
+      const res = await authFetch('/api/real-win10/disconnect', { method: 'POST' });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         status?: RealAgentStatus;
@@ -268,7 +471,90 @@ export default function App() {
     }
   };
 
+  const handleSavePersonalization = async (next: UserPersonalizationSettings) => {
+    const res = await authFetch('/api/user/profile', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(next),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      settings?: UserPersonalizationSettings;
+      error?: string;
+    };
+    if (!res.ok || !data.settings) {
+      throw new Error(data.error || 'Moslashuvni saqlab bo‘lmadi.');
+    }
+    setUserSettings(data.settings);
+    setOperator((prev) => (prev ? { ...prev, fullName: data.settings!.fullName } : prev));
+    if (next.preferredTarget !== executionTarget) {
+      void switchTarget(next.preferredTarget);
+    }
+    if (operator?.firebaseUid && auth.currentUser?.uid === operator.firebaseUid) {
+      await savePreferencesToFirestore(operator.firebaseUid, operator.email, data.settings);
+    }
+  };
+
+  const handleSaveNote = async (note: {
+    title: string;
+    content: string;
+    category: 'task' | 'command' | 'note';
+    pinned: boolean;
+  }) => {
+    if (operator?.firebaseUid && auth.currentUser?.uid === operator.firebaseUid) {
+      await saveUserNoteToFirestore(operator.firebaseUid, note);
+    }
+    const res = await authFetch('/api/user/notes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(note),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      notes?: WorkspaceNoteItem[];
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || 'Shablon saqlanmadi.');
+    }
+    if (data.notes && !firebaseSyncActive) {
+      setUserNotes(data.notes);
+    }
+  };
+
+  const handleDeleteNote = async (noteId: string) => {
+    if (operator?.firebaseUid && auth.currentUser?.uid === operator.firebaseUid) {
+      await deleteUserNoteFromFirestore(operator.firebaseUid, noteId);
+    }
+    const res = await authFetch(`/api/user/notes/${encodeURIComponent(noteId)}`, {
+      method: 'DELETE',
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      notes?: WorkspaceNoteItem[];
+    };
+    if (data.notes && !firebaseSyncActive) {
+      setUserNotes(data.notes);
+    }
+  };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen min-h-[100dvh] w-full bg-[#03060C] text-slate-100 flex items-center justify-center p-4">
+        <div className="text-xs text-white/60 tracking-wide">Tizim tekshirilmoqda...</div>
+      </div>
+    );
+  }
+
+  if (!operator) {
+    return <SiteAuthGate onAuthenticated={applyAuthenticatedPayload} />;
+  }
+
+  const effectiveSettings = userSettings || buildFallbackPersonalization(operator);
   const showingRealPc = executionTarget === 'real-win10';
+  const accentBorderClass =
+    effectiveSettings.themeAccent === 'emerald'
+      ? 'border-emerald-300/35'
+      : effectiveSettings.themeAccent === 'violet'
+        ? 'border-violet-300/35'
+        : 'border-cyan-300/35';
 
   return (
     <div className="h-screen h-[100dvh] w-screen w-full flex flex-col bg-[#03060C] text-slate-100 overflow-hidden">
@@ -280,28 +566,53 @@ export default function App() {
         }}
         className="h-12 w-full bg-[#070B14]/95 supports-[backdrop-filter]:bg-[#070B14]/90 supports-[backdrop-filter]:backdrop-blur-md border-b border-white/10 overflow-x-auto overflow-y-hidden no-scrollbar touch-pan-x touch-scroll-x shrink-0"
       >
-        <div className="h-full min-w-full w-max px-2.5 sm:px-4 flex items-center justify-start sm:justify-end gap-1.5 sm:gap-2.5">
-          <button
-            type="button"
-            onClick={() => setJarvisOpen((prev) => !prev)}
-            className={LIQUID_PILL_BTN}
-          >
-            <Cpu className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
-            <span className="relative z-10">J.A.R.V.I.S.</span>
-          </button>
+        <div className="h-full min-w-full w-max px-2.5 sm:px-4 flex items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2 text-xs text-white/80 shrink-0">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.06] border ${accentBorderClass}`}
+            >
+              <User className="w-3.5 h-3.5 text-white/85" strokeWidth={1.75} />
+              <span className="font-medium text-white truncate max-w-[160px]">
+                {effectiveSettings.fullName}
+              </span>
+            </span>
+          </div>
 
-          <button type="button" onClick={() => setMcpModalOpen(true)} className={LIQUID_PILL_BTN}>
-            <Plug className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
-            <span className="relative z-10">MCP Ulash</span>
-          </button>
-          <button type="button" onClick={() => setSettingsModalOpen(true)} className={LIQUID_PILL_BTN}>
-            {realAgentStatus.connected ? (
-              <span className="w-2 h-2 rounded-full bg-emerald-400 relative z-10" aria-hidden="true" />
-            ) : (
-              <Settings className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
-            )}
-            <span className="relative z-10">Sozlamalar</span>
-          </button>
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setJarvisOpen((prev) => !prev)}
+              className={LIQUID_PILL_BTN}
+            >
+              <Cpu className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
+              <span className="relative z-10">J.A.R.V.I.S.</span>
+            </button>
+
+            <button type="button" onClick={() => setMcpModalOpen(true)} className={LIQUID_PILL_BTN}>
+              <Plug className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
+              <span className="relative z-10">MCP Ulash</span>
+            </button>
+
+            <button type="button" onClick={() => setSettingsModalOpen(true)} className={LIQUID_PILL_BTN}>
+              {realAgentStatus.connected ? (
+                <span className="w-2 h-2 rounded-full bg-emerald-400 relative z-10" aria-hidden="true" />
+              ) : (
+                <Settings className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
+              )}
+              <span className="relative z-10">Sozlamalar</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleLogout}
+              aria-label="Chiqish"
+              title="Tizimdan chiqish"
+              className={LIQUID_PILL_BTN}
+            >
+              <LogOut className="w-3.5 h-3.5 text-white/90 relative z-10" strokeWidth={1.75} />
+              <span className="relative z-10">Chiqish</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -337,7 +648,7 @@ export default function App() {
             onPressKey={(key) => sendWs({ type: 'user:linux_key', key })}
             onRetry={() => {
               setLinuxStatus((prev) => ({ ...prev, error: null }));
-              void fetch('/api/linux/restart', { method: 'POST' })
+              void authFetch('/api/linux/restart', { method: 'POST' })
                 .then((r) => (r.ok ? r.json() : null))
                 .then((data: { status?: LinuxDesktopStatus } | null) => {
                   if (data?.status) setLinuxStatus(data.status);
@@ -350,6 +661,9 @@ export default function App() {
         <JarvisModal
           open={jarvisOpen}
           onClose={() => setJarvisOpen(false)}
+          userGreeting={effectiveSettings.assistantGreeting}
+          quickPrompts={effectiveSettings.quickPrompts}
+          pendingPrompt={pendingPrompt}
           onToolActivity={(ev) => {
             if (showingRealPc) return;
             if (ev.type === 'tool_start') {
@@ -393,12 +707,24 @@ export default function App() {
         open={settingsModalOpen}
         executionTarget={executionTarget}
         realAgentStatus={realAgentStatus}
+        operator={operator}
+        userSettings={effectiveSettings}
+        userNotes={userNotes}
+        firebaseSyncActive={firebaseSyncActive}
+        onSavePersonalization={handleSavePersonalization}
+        onSaveNote={handleSaveNote}
+        onDeleteNote={handleDeleteNote}
+        onRunQuickPrompt={(text) => {
+          setPendingPrompt({ id: Date.now(), text });
+          setJarvisOpen(true);
+        }}
         onSwitchTarget={(t) => void switchTarget(t)}
         onDisconnectPc={disconnectRealPc}
         onOpenPcModal={() => {
           setSettingsModalOpen(false);
           setPcModalOpen(true);
         }}
+        onLogout={handleLogout}
         onClose={() => setSettingsModalOpen(false)}
       />
     </div>

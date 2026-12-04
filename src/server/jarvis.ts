@@ -20,6 +20,7 @@ import {
   sharedKeyPool,
   type AiProvider,
 } from './aiProviders.ts';
+import type { UserPersonalizationSettings } from '../desktop/authTypes.ts';
 import { getMcpToolManifest, handleJsonRpcMessage } from './mcp.ts';
 import { realLinuxDesktop } from './realLinuxDesktop.ts';
 import { realWin10Bridge } from './realWin10Bridge.ts';
@@ -667,7 +668,39 @@ export type JarvisStreamEvent =
   | { type: 'tool_start'; tool: string }
   | { type: 'tool_done'; tool: string; ok: boolean };
 
-export function buildJarvisSystemInstruction(screenInfo: string): string {
+export function formatUserPersonalizationContext(
+  userContext?: Partial<UserPersonalizationSettings> | null,
+): string {
+  if (!userContext || (!userContext.fullName && !userContext.email && !userContext.responseTone)) {
+    return '';
+  }
+  const langLabel =
+    userContext.language === 'en'
+      ? 'Ingliz tili (English)'
+      : userContext.language === 'ru'
+        ? 'Rus tili (Русский)'
+        : 'O‘zbek tili';
+  const toneRule =
+    userContext.responseTone === 'concise'
+      ? 'juda qisqa, tezkor va ortiqcha so‘zlarsiz javob ber'
+      : userContext.responseTone === 'technical'
+        ? 'aniq texnik detallar va muhandislik uslubida javob ber'
+        : 'J.A.R.V.I.S. uslubida bosiq, sodiq va aqlli ohangda javob ber';
+
+  return (
+    ` [FOYDALANUVCHI PROFILI VA MOSLASHUV: Hozirgi operator: ${userContext.fullName || 'Operator'} (${userContext.email || ''}). ` +
+    `Afzal ko‘rgan til: ${langLabel}. Javob uslubi: ${toneRule}. ` +
+    (userContext.assistantGreeting
+      ? `Shaxsiy salomlashuv ohangi: "${userContext.assistantGreeting}".`
+      : '') +
+    ']'
+  );
+}
+
+export function buildJarvisSystemInstruction(
+  screenInfo: string,
+  userContext?: Partial<UserPersonalizationSettings> | null,
+): string {
   return (
     'Sen J.A.R.V.I.S. (Just A Rather Very Intelligent System) — shoh_tech tomonidan yaratilgan, Toni Starkning J.A.R.V.I.S. sun’iy intellekti uslubida gapiradigan yuqori darajadagi avtonom kompyuter boshqaruv yordamchisan. ' +
     'Shaxsing va yaratuvching qoidasi (MUHIM): seni Toni Stark EMAS, balki shoh_tech yaratgan va muhandislik qilgan. Agar kimdir seni kim yaratgani haqida so‘rasa, har doim faxr va hurmat bilan shoh_tech yaratganini ayt (hech qachon Toni Stark, Google yoki AI Studio yaratgan dema). ' +
@@ -678,7 +711,8 @@ export function buildJarvisSystemInstruction(screenInfo: string): string {
     'Koordinata qoidasi: desktop_click, desktop_move, desktop_drag, desktop_scroll vositalarida x va y qiymatlarni 0..1000 oralig‘ida ber (0 = chap/yuqori chekka, 500 = markaz, 1000 = o‘ng/pastki chekka); tizim ularni avtomatik ekran piksellariga o‘giradi. ' +
     'Veb-sahifadagi tugmalar/havolalar/oyna tugmalari uchun desktop_click(..., button: "left") ishlat; ish stoli yorliqlari (Desktop icons) uchun button: "double" yoki open_app ishlat. ' +
     'QAT\'IY QOIDA (MUHIM): Agar foydalanuvchi biron buyruq bersa (masalan, ilova ochish, terminalda buyruq yuborish, fayl o\'qish/yozish, sichqoncha bilan bosish), SEN HECH QACHON faqat og\'zaki ravishda "bajarildi" yoki "tayyor" deb javob berolmaysan. Haqiqiy amalni bajarish uchun har doim tegishli MCP vositasini (tool/function call) chaqirishing SHART. Vosita chaqirilmaguncha buyruq bajarilgan deb hisoblanmaydi. ' +
-    'Ovozli muloqot va matn qoidasi: javoblaring foydalanuvchi tilida (odatda o‘zbek tilida), iloji boricha qisqa va lo‘nda (odatda 1-2 ta tabiiy gap), ovoz chiqarib o‘qishga qulay bo‘lsin; *, **, ` kabi markdown belgilarni ishlatma.'
+    'Ovozli muloqot va matn qoidasi: javoblaring foydalanuvchi tilida (odatda o‘zbek tilida), iloji boricha qisqa va lo‘nda (odatda 1-2 ta tabiiy gap), ovoz chiqarib o‘qishga qulay bo‘lsin; *, **, ` kabi markdown belgilarni ishlatma.' +
+    formatUserPersonalizationContext(userContext)
   );
 }
 
@@ -1350,6 +1384,7 @@ export async function runJarvisChat(
   message: string,
   history: JarvisChatMessage[],
   onEvent?: (event: JarvisStreamEvent) => void,
+  userContext?: Partial<UserPersonalizationSettings> | null,
 ): Promise<{ reply: string; executedTools: string[] }> {
   if (!hasAnyAiProviderKey()) {
     throw new Error(
@@ -1381,7 +1416,7 @@ export async function runJarvisChat(
       ? `Real Windows 10 Pro PC (${realStatus.hostname || 'PC'}, OS: ${realStatus.osVersion}, User: ${realStatus.username}, Status: ${realStatus.locked ? 'LOCKED (Winlogon lock screen)' : 'UNLOCKED'}, Desktop: ${realStatus.desktopName || 'Default'}, Resolution: ${screenW}x${screenH}). Siz ushbu real PC ni to'liq boshqara olasiz (klaviatura, sichqoncha, lock, unlock, app ochish, h.k.).`
       : `Debian GNU/Linux 12 X11 desktop (${screenW}x${screenH}, DISPLAY=:99). Shuningdek Real Windows 10 PC agentini ulashingiz mumkin.`;
 
-  const systemInstruction = buildJarvisSystemInstruction(screenInfo);
+  const systemInstruction = buildJarvisSystemInstruction(screenInfo, userContext);
 
   let lastError: unknown;
 

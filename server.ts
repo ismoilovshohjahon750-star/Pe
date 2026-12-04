@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -35,20 +36,72 @@ import {
 } from './src/server/jarvis.ts';
 import { defaultTaskManager } from './src/server/jarvisTask.ts';
 import { getSettingsKeys, saveSettingsKeys } from './src/server/settingsManager.ts';
+import {
+  checkUnlockRateLimit,
+  clearUnlockFailures,
+  extractBearerToken,
+  getVerifiedSessionUser,
+  issueSiteSessionToken,
+  recordUnlockFailure,
+  revokeSiteSessionToken,
+  verifyFirebaseIdTokenWithLookup,
+  verifyOperatorCredentials,
+  verifySiteSessionToken,
+} from './src/server/siteAuth.ts';
+import {
+  deleteUserNote,
+  getUserPersonalization,
+  saveUserPersonalization,
+  upsertUserNote,
+} from './src/server/userProfileStore.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
+
+function readFirebaseApiKey(): string {
+  try {
+    const raw = fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8');
+    const parsed = JSON.parse(raw) as { apiKey?: string };
+    return String(parsed.apiKey || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+const FIREBASE_WEB_API_KEY = readFirebaseApiKey();
+
+function getClientKey(req: express.Request): string {
+  const fwd = String(req.headers['x-forwarded-for'] || '')
+    .split(',')[0]
+    .trim();
+  return fwd || req.ip || 'local';
+}
+
+const PUBLIC_API_PATHS = new Set<string>([
+  '/api/auth/login',
+  '/api/auth/google',
+  '/api/auth/me',
+  '/api/auth/logout',
+  '/api/real-win10-agent.ps1',
+  '/api/real-pc-agent.py',
+  '/api/real-pc-agent.cs',
+  '/api/real-pc-agent-builder.bat',
+]);
 
 async function startServer() {
   ensureDriveSeeded();
   const app = express();
   app.use(express.json({ limit: '16mb' }));
 
-  // CORS & cache headers for MCP + cross-browser REST compatibility
+  // CORS & cache headers for MCP + API security
   app.use((req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Mcp-Session-Id');
-    res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
+    const isMcpEndpoint =
+      req.path === '/mcp' || req.path === '/sse' || req.path === '/messages';
+    if (isMcpEndpoint) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Mcp-Session-Id');
+      res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
+    }
     if (req.path.startsWith('/api/')) {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.setHeader('Pragma', 'no-cache');
@@ -58,6 +111,169 @@ async function startServer() {
       return;
     }
     next();
+  });
+
+  // Require verified session token for protected /api/* routes
+  app.use('/api', (req, res, next) => {
+    const fullPath = req.originalUrl.split('?')[0];
+    if (PUBLIC_API_PATHS.has(fullPath)) {
+      next();
+      return;
+    }
+    const token = extractBearerToken(req.headers.authorization);
+    const sessionUser = getVerifiedSessionUser(token);
+    if (!sessionUser) {
+      res.status(401).json({ error: 'Kirish talab qilinadi. Avval tizimga kiring.' });
+      return;
+    }
+    next();
+  });
+
+  // --- Operator Authentication & Personalization Routes ---
+  app.post('/api/auth/login', (req, res) => {
+    const clientKey = getClientKey(req);
+    const rate = checkUnlockRateLimit(clientKey);
+    if (!rate.allowed) {
+      res.status(429).json({
+        error: `Juda ko‘p noto‘g‘ri urinish. ${rate.retryAfterSec} soniyadan keyin qayta urining.`,
+      });
+      return;
+    }
+
+    const email = String(req.body?.email || '');
+    const password = String(req.body?.password || '');
+    const check = verifyOperatorCredentials(email, password);
+    if (!check.ok) {
+      recordUnlockFailure(clientKey);
+      res.status(check.status).json({ error: check.error, reason: check.reason });
+      return;
+    }
+
+    clearUnlockFailures(clientKey);
+    const operator = {
+      email: check.operator.email,
+      fullName: check.operator.fullName,
+      role: check.operator.role,
+      authMethod: 'password' as const,
+    };
+    const { token, expiresAt } = issueSiteSessionToken(undefined, operator);
+    const profile = getUserPersonalization(operator.email);
+    res.json({
+      token,
+      expiresAt,
+      user: operator,
+      profile,
+    });
+  });
+
+  app.post('/api/auth/google', async (req, res) => {
+    const clientKey = getClientKey(req);
+    const rate = checkUnlockRateLimit(clientKey);
+    if (!rate.allowed) {
+      res.status(429).json({
+        error: `Juda ko‘p noto‘g‘ri urinish. ${rate.retryAfterSec} soniyadan keyin qayta urining.`,
+      });
+      return;
+    }
+
+    const idToken = String(req.body?.idToken || '');
+    try {
+      const check = await verifyFirebaseIdTokenWithLookup(idToken, FIREBASE_WEB_API_KEY);
+      if (!check.ok) {
+        recordUnlockFailure(clientKey);
+        res.status(check.status).json({ error: check.error });
+        return;
+      }
+
+      clearUnlockFailures(clientKey);
+      const operator = {
+        email: check.operator.email,
+        fullName: check.operator.fullName,
+        role: check.operator.role,
+        authMethod: 'firebase_google' as const,
+        firebaseUid: check.operator.firebaseUid,
+      };
+      const { token, expiresAt } = issueSiteSessionToken(undefined, operator);
+      const profile = getUserPersonalization(operator.email);
+      res.json({
+        token,
+        expiresAt,
+        user: operator,
+        profile,
+      });
+    } catch {
+      res.status(502).json({ error: 'Firebase autentifikatsiyasini tekshirib bo‘lmadi.' });
+    }
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const token = extractBearerToken(req.headers.authorization);
+    const user = getVerifiedSessionUser(token);
+    if (!user) {
+      res.status(401).json({ authenticated: false, error: 'Sessiya faol emas.' });
+      return;
+    }
+    const profile = getUserPersonalization(user.email);
+    res.json({ authenticated: true, user, profile });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractBearerToken(req.headers.authorization);
+    if (token) {
+      revokeSiteSessionToken(token);
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/user/profile', (req, res) => {
+    const user = getVerifiedSessionUser(extractBearerToken(req.headers.authorization));
+    if (!user) {
+      res.status(401).json({ error: 'Kirish talab qilinadi.' });
+      return;
+    }
+    res.json({ user, ...getUserPersonalization(user.email) });
+  });
+
+  app.put('/api/user/profile', (req, res) => {
+    const user = getVerifiedSessionUser(extractBearerToken(req.headers.authorization));
+    if (!user) {
+      res.status(401).json({ error: 'Kirish talab qilinadi.' });
+      return;
+    }
+    try {
+      const updated = saveUserPersonalization(user.email, req.body || {});
+      res.json({ ok: true, settings: updated });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/user/notes', (req, res) => {
+    const user = getVerifiedSessionUser(extractBearerToken(req.headers.authorization));
+    if (!user) {
+      res.status(401).json({ error: 'Kirish talab qilinadi.' });
+      return;
+    }
+    try {
+      const notes = upsertUserNote(user.email, req.body || {});
+      res.json({ ok: true, notes });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/user/notes/:id', (req, res) => {
+    const user = getVerifiedSessionUser(extractBearerToken(req.headers.authorization));
+    if (!user) {
+      res.status(401).json({ error: 'Kirish talab qilinadi.' });
+      return;
+    }
+    try {
+      const notes = deleteUserNote(user.email, String(req.params.id || ''));
+      res.json({ ok: true, notes });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
   });
 
   // --- Model Context Protocol (MCP) Endpoints ---
@@ -323,6 +539,11 @@ async function startServer() {
       return;
     }
 
+    const sessionUser = getVerifiedSessionUser(extractBearerToken(req.headers.authorization));
+    const userContext = sessionUser
+      ? getUserPersonalization(sessionUser.email).settings
+      : null;
+
     if (wantsStream) {
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
@@ -338,9 +559,14 @@ async function startServer() {
       };
 
       try {
-        const result = await runJarvisChat(message, history, (ev) => {
-          sendSse(ev.type, ev);
-        });
+        const result = await runJarvisChat(
+          message,
+          history,
+          (ev) => {
+            sendSse(ev.type, ev);
+          },
+          userContext,
+        );
         sendSse('done', result);
       } catch (err) {
         const formatted = formatGeminiError(err);
@@ -354,7 +580,7 @@ async function startServer() {
     }
 
     try {
-      const result = await runJarvisChat(message, history);
+      const result = await runJarvisChat(message, history, undefined, userContext);
       res.json(result);
     } catch (err) {
       const formatted = formatGeminiError(err);
@@ -413,6 +639,11 @@ async function startServer() {
       req.body?.stream === true ||
       String(req.headers.accept || '').includes('text/event-stream');
 
+    const sessionUser = getVerifiedSessionUser(extractBearerToken(req.headers.authorization));
+    const userContext = sessionUser
+      ? getUserPersonalization(sessionUser.email).settings
+      : null;
+
     if (wantsStream) {
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
@@ -431,9 +662,13 @@ async function startServer() {
       };
 
       try {
-        const task = await defaultTaskManager.startTask(goal, (ev) => {
-          sendSse(ev.type, ev);
-        });
+        const task = await defaultTaskManager.startTask(
+          goal,
+          (ev) => {
+            sendSse(ev.type, ev);
+          },
+          userContext,
+        );
         sendSse('done', { task });
       } catch (err) {
         const formatted = formatGeminiError(err);
@@ -448,7 +683,7 @@ async function startServer() {
     }
 
     try {
-      const task = await defaultTaskManager.startTask(goal);
+      const task = await defaultTaskManager.startTask(goal, undefined, userContext);
       res.json({ task });
     } catch (err) {
       const formatted = formatGeminiError(err);
@@ -746,6 +981,13 @@ async function startServer() {
   server.on('upgrade', (request, socket, head) => {
     const urlPath = (request.url || '/').split('?')[0];
     if (urlPath === '/ws') {
+      const parsed = new URL(request.url || '/', 'http://localhost');
+      const token = parsed.searchParams.get('token');
+      if (!verifySiteSessionToken(token)) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        socket.destroy();
+        return;
+      }
       wss.handleUpgrade(request, socket, head, (ws) => {
         wss.emit('connection', ws, request);
       });
