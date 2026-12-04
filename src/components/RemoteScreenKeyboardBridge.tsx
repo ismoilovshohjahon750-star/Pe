@@ -155,6 +155,7 @@ export function RemoteScreenKeyboardBridge({
         <input
           ref={inputRef}
           type="text"
+          tabIndex={-1}
           defaultValue={KEYBOARD_SENTINEL}
           inputMode="text"
           enterKeyHint="go"

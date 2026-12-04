@@ -1,17 +1,30 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Mic, MicOff, Volume2, VolumeX } from 'lucide-react';
 import {
   mapClientPointToScreen,
   type LinuxDesktopStatus,
   type RealAgentFrame,
 } from '../desktop/bridge.ts';
 import {
+  base64ToFloat32Pcm,
+  downsampleFloat32ToInt16,
+  int16ToBase64,
+} from '../utils/remoteAudio.ts';
+import {
   isTouchCapableEnvironment,
   resolveKeyboardLockedPortrait,
+  shouldOpenRemoteTouchKeyboard,
 } from '../utils/remoteKeyboard.ts';
 import {
   focusMobileKeyboardInput,
   RemoteScreenKeyboardBridge,
 } from './RemoteScreenKeyboardBridge.tsx';
+
+interface AudioPacket {
+  sampleRate: number;
+  channels: number;
+  data: string;
+}
 
 interface RealLinuxViewProps {
   status: LinuxDesktopStatus;
@@ -21,6 +34,10 @@ interface RealLinuxViewProps {
   onScrollAt: (x: number, y: number, deltaY: number) => void;
   onTypeText: (text: string, enter: boolean) => void;
   onPressKey: (key: string) => void;
+  registerAudioHandler?: (handler: ((packet: AudioPacket) => void) | null) => void;
+  onSpeakerToggle?: (enabled: boolean) => void;
+  onMicStateChange?: (enabled: boolean) => void;
+  onMicAudio?: (base64Pcm: string) => void;
   onRetry?: () => void;
 }
 
@@ -49,14 +66,196 @@ export function RealLinuxView({
   onScrollAt,
   onTypeText,
   onPressKey,
+  registerAudioHandler,
+  onSpeakerToggle,
+  onMicStateChange,
+  onMicAudio,
   onRetry,
 }: RealLinuxViewProps) {
   const lastWheelAt = useRef(0);
+  const lastPointerTypeRef = useRef<string>('');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mobileInputRef = useRef<HTMLInputElement | null>(null);
   const [keyboardFocused, setKeyboardFocused] = useState(false);
+  const [speakerEnabled, setSpeakerEnabled] = useState(false);
+  const [micEnabled, setMicEnabled] = useState(false);
+  const [audioNotice, setAudioNotice] = useState<string | null>(null);
+  const speakerEnabledRef = useRef(false);
+  const speakerCtxRef = useRef<AudioContext | null>(null);
+  const nextPlayTimeRef = useRef(0);
+  const micStreamRef = useRef<MediaStream | null>(null);
+  const micCtxRef = useRef<AudioContext | null>(null);
+  const micProcRef = useRef<ScriptProcessorNode | null>(null);
+  const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const micGainRef = useRef<GainNode | null>(null);
+  const onMicAudioRef = useRef(onMicAudio);
+  onMicAudioRef.current = onMicAudio;
   const prevPortraitRef = useRef(false);
   const [boxSize, setBoxSize] = useState({ width: 1280, height: 720 });
+
+  const showAudioNotice = useCallback((msg: string) => {
+    setAudioNotice(msg);
+    setTimeout(() => {
+      setAudioNotice((cur) => (cur === msg ? null : cur));
+    }, 3500);
+  }, []);
+
+  const stopMicCapture = useCallback(() => {
+    try {
+      micProcRef.current?.disconnect();
+    } catch {}
+    try {
+      micSourceRef.current?.disconnect();
+    } catch {}
+    try {
+      micGainRef.current?.disconnect();
+    } catch {}
+    micProcRef.current = null;
+    micSourceRef.current = null;
+    micGainRef.current = null;
+
+    if (micStreamRef.current) {
+      for (const track of micStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      micStreamRef.current = null;
+    }
+    if (micCtxRef.current) {
+      void micCtxRef.current.close().catch(() => {});
+      micCtxRef.current = null;
+    }
+    setMicEnabled(false);
+    onMicStateChange?.(false);
+  }, [onMicStateChange]);
+
+  const stopSpeakerPlayback = useCallback(() => {
+    speakerEnabledRef.current = false;
+    setSpeakerEnabled(false);
+    nextPlayTimeRef.current = 0;
+    if (speakerCtxRef.current) {
+      void speakerCtxRef.current.close().catch(() => {});
+      speakerCtxRef.current = null;
+    }
+    onSpeakerToggle?.(false);
+  }, [onSpeakerToggle]);
+
+  useEffect(() => {
+    if (!registerAudioHandler) return;
+    registerAudioHandler((packet) => {
+      if (!speakerEnabledRef.current) return;
+      const ctx = speakerCtxRef.current;
+      if (!ctx) return;
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      const samples = base64ToFloat32Pcm(packet.data);
+      if (samples.length === 0) return;
+
+      const sampleRate = packet.sampleRate || 24000;
+      const audioBuffer = ctx.createBuffer(1, samples.length, sampleRate);
+      audioBuffer.copyToChannel(new Float32Array(samples), 0);
+
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuffer;
+      src.connect(ctx.destination);
+
+      const now = ctx.currentTime;
+      if (nextPlayTimeRef.current < now || nextPlayTimeRef.current > now + 0.35) {
+        nextPlayTimeRef.current = now + 0.04;
+      }
+      src.start(nextPlayTimeRef.current);
+      nextPlayTimeRef.current += audioBuffer.duration;
+    });
+    return () => registerAudioHandler(null);
+  }, [registerAudioHandler]);
+
+  useEffect(() => {
+    return () => {
+      stopSpeakerPlayback();
+      stopMicCapture();
+    };
+  }, [stopMicCapture, stopSpeakerPlayback]);
+
+  const handleToggleSpeaker = () => {
+    if (speakerEnabledRef.current) {
+      stopSpeakerPlayback();
+      return;
+    }
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) {
+      showAudioNotice('Brauzer audio ijroni qo‘llamaydi.');
+      return;
+    }
+    let ctx: AudioContext;
+    try {
+      ctx = new AudioCtx({ latencyHint: 'interactive' });
+    } catch {
+      ctx = new AudioCtx();
+    }
+    speakerCtxRef.current = ctx;
+    nextPlayTimeRef.current = ctx.currentTime + 0.04;
+    void ctx.resume().catch(() => {});
+    speakerEnabledRef.current = true;
+    setSpeakerEnabled(true);
+    onSpeakerToggle?.(true);
+  };
+
+  const handleToggleMic = async () => {
+    if (micEnabled) {
+      stopMicCapture();
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      showAudioNotice('Mikrofon faqat HTTPS yoki localhost muhitida ishlaydi.');
+      return;
+    }
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) {
+      showAudioNotice('Brauzer AudioContext ni qo‘llamaydi.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+      const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
+      const source = ctx.createMediaStreamSource(stream);
+      const processor = ctx.createScriptProcessor(1024, 1, 1);
+      const silentGain = ctx.createGain();
+      silentGain.gain.value = 0;
+
+      processor.onaudioprocess = (ev) => {
+        const input = ev.inputBuffer.getChannelData(0);
+        const pcm = downsampleFloat32ToInt16(input, ctx.sampleRate, 16000);
+        if (pcm.length > 0) {
+          onMicAudioRef.current?.(int16ToBase64(pcm));
+        }
+      };
+
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(ctx.destination);
+
+      micStreamRef.current = stream;
+      micCtxRef.current = ctx;
+      micSourceRef.current = source;
+      micProcRef.current = processor;
+      micGainRef.current = silentGain;
+      setMicEnabled(true);
+      onMicStateChange?.(true);
+    } catch {
+      stopMicCapture();
+      showAudioNotice('Mikrofonga ruxsat berilmadi yoki qurilma topilmadi.');
+    }
+  };
 
   useEffect(() => {
     const el = containerRef.current;
@@ -163,13 +362,26 @@ export function RealLinuxView({
               touchAction: 'manipulation',
               transform: isPortrait ? 'rotate(90deg)' : undefined,
             }}
+            onPointerDown={(e) => {
+              lastPointerTypeRef.current = e.pointerType || '';
+            }}
             onClick={(e) => {
               const { x, y } = mapCoords(e);
               onClickAt(x, y, 'left');
-              if (isTouchCapableEnvironment()) {
+              const openKeyboard = shouldOpenRemoteTouchKeyboard({
+                pointerType: lastPointerTypeRef.current,
+                touchCapable: isTouchCapableEnvironment(),
+                x,
+                y,
+                screenRegions: frame?.screenRegions,
+              });
+              if (openKeyboard) {
                 focusMobileKeyboardInput(mobileInputRef.current);
               } else {
-                containerRef.current?.focus();
+                if (keyboardFocused) {
+                  mobileInputRef.current?.blur();
+                }
+                containerRef.current?.focus({ preventScroll: true });
               }
             }}
             onDoubleClick={(e) => {
@@ -190,6 +402,58 @@ export function RealLinuxView({
             }}
             className="shrink-0 select-none cursor-default"
           />
+
+          {audioNotice && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="absolute bottom-14 right-3 z-20 px-3 py-1.5 rounded-full bg-[#0B1220]/90 border border-amber-300/35 text-[11px] font-medium text-amber-100 shadow-[0_6px_20px_rgba(0,0,0,0.5)]"
+            >
+              {audioNotice}
+            </div>
+          )}
+
+          <div className="absolute bottom-3 right-14 z-20 flex items-center gap-2">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void handleToggleMic()}
+              aria-pressed={micEnabled}
+              aria-label={micEnabled ? 'Zorin mikrofonini o‘chirish' : 'Telefon/PC mikrofonini Zorin OS ga ulash'}
+              title={micEnabled ? 'Mikrofon yoqilgan (o‘chirish)' : 'Mikrofonni Zorin OS ga ulash'}
+              className={`inline-flex items-center justify-center w-9 h-9 rounded-full border transition-all duration-150 cursor-pointer ${
+                micEnabled
+                  ? 'bg-emerald-500/35 border-emerald-300/75 text-emerald-100 shadow-[0_0_18px_rgba(16,185,129,0.45)]'
+                  : 'bg-[#0F172A]/85 supports-[backdrop-filter]:bg-white/10 supports-[backdrop-filter]:backdrop-blur-xl border-white/25 text-white/85 hover:text-white hover:bg-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.45)]'
+              }`}
+            >
+              {micEnabled ? (
+                <Mic className="w-4 h-4" strokeWidth={1.75} />
+              ) : (
+                <MicOff className="w-4 h-4" strokeWidth={1.75} />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleToggleSpeaker}
+              aria-pressed={speakerEnabled}
+              aria-label={speakerEnabled ? 'Zorin OS ovozini o‘chirish' : 'Zorin OS ovozini yoqish'}
+              title={speakerEnabled ? 'Ovoz yoqilgan (o‘chirish)' : 'Zorin OS ovozini eshitish'}
+              className={`inline-flex items-center justify-center w-9 h-9 rounded-full border transition-all duration-150 cursor-pointer ${
+                speakerEnabled
+                  ? 'bg-cyan-500/35 border-cyan-300/75 text-cyan-100 shadow-[0_0_18px_rgba(34,211,238,0.45)]'
+                  : 'bg-[#0F172A]/85 supports-[backdrop-filter]:bg-white/10 supports-[backdrop-filter]:backdrop-blur-xl border-white/25 text-white/85 hover:text-white hover:bg-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.45)]'
+              }`}
+            >
+              {speakerEnabled ? (
+                <Volume2 className="w-4 h-4" strokeWidth={1.75} />
+              ) : (
+                <VolumeX className="w-4 h-4" strokeWidth={1.75} />
+              )}
+            </button>
+          </div>
 
           <RemoteScreenKeyboardBridge
             inputRef={mobileInputRef}

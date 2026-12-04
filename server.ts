@@ -1093,6 +1093,22 @@ async function startServer() {
     broadcastFrame({ type: 'linux_frame', frame });
   });
 
+  const speakerClients = new Set<WebSocket>();
+  const micClients = new Set<WebSocket>();
+  const syncAudioCounts = () => {
+    realLinuxDesktop.setAudioSubscriptionCounts(speakerClients.size, micClients.size);
+  };
+
+  realLinuxDesktop.onAudio((chunk) => {
+    if (speakerClients.size === 0) return;
+    const payload = JSON.stringify({ type: 'linux_audio', ...chunk });
+    for (const client of speakerClients) {
+      if (shouldSendToWsClient(client.readyState, client.bufferedAmount, 128 * 1024)) {
+        client.send(payload);
+      }
+    }
+  });
+
   const broadcastState = () => {
     broadcastAll({ type: 'state', state: desktopStore.getState() });
   };
@@ -1301,7 +1317,31 @@ async function startServer() {
                 msg.payload as { filePath?: string; url?: string } | undefined,
               );
               break;
-
+            case 'user:linux_audio_subscribe':
+              if (msg.enabled) {
+                speakerClients.add(ws);
+              } else {
+                speakerClients.delete(ws);
+              }
+              syncAudioCounts();
+              break;
+            case 'user:linux_mic_state':
+              if (msg.enabled) {
+                micClients.add(ws);
+              } else {
+                micClients.delete(ws);
+              }
+              syncAudioCounts();
+              break;
+            case 'user:linux_mic_audio':
+              if (typeof msg.data === 'string' && msg.data.length > 0) {
+                if (!micClients.has(ws)) {
+                  micClients.add(ws);
+                  syncAudioCounts();
+                }
+                realLinuxDesktop.pushMicAudioBase64(msg.data);
+              }
+              break;
           }
         } catch {
           // ignore malformed WS frames
@@ -1310,6 +1350,9 @@ async function startServer() {
     });
 
     ws.on('close', () => {
+      speakerClients.delete(ws);
+      micClients.delete(ws);
+      syncAudioCounts();
       desktopStore.setViewerCount(wss.clients.size);
     });
   });

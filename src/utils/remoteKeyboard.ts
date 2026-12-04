@@ -1,3 +1,5 @@
+import type { RemoteScreenRegion } from '../desktop/bridge.ts';
+
 export const KEYBOARD_SENTINEL = ' ';
 
 export interface KeyboardDeltaResult {
@@ -82,4 +84,50 @@ export function isTouchCapableEnvironment(): boolean {
     return true;
   }
   return 'ontouchstart' in window;
+}
+
+/**
+ * Checks top-to-bottom ordered screen regions and returns whether the topmost
+ * region under `(x, y)` is a genuine text-input area (Terminal, Editor, Search bar).
+ */
+export function isPointInRemoteTextInput(
+  x: number,
+  y: number,
+  regions?: readonly RemoteScreenRegion[],
+): boolean {
+  if (!regions || regions.length === 0) return false;
+  for (const r of regions) {
+    if (
+      r.width > 0 &&
+      r.height > 0 &&
+      x >= r.x &&
+      x <= r.x + r.width &&
+      y >= r.y &&
+      y <= r.y + r.height
+    ) {
+      return r.textInput;
+    }
+  }
+  return false;
+}
+
+/**
+ * Only auto-opens the mobile virtual keyboard when a touch/pen tap lands inside
+ * an explicit remote text-input region; mouse clicks and taps on wallpaper,
+ * icons, taskbar, or buttons keep the keyboard closed.
+ */
+export function shouldOpenRemoteTouchKeyboard(params: {
+  pointerType?: string;
+  touchCapable: boolean;
+  x: number;
+  y: number;
+  screenRegions?: readonly RemoteScreenRegion[];
+}): boolean {
+  if (params.pointerType === 'mouse') return false;
+  const isTouchInput =
+    params.pointerType === 'touch' ||
+    params.pointerType === 'pen' ||
+    (!params.pointerType && params.touchCapable);
+  if (!isTouchInput) return false;
+  return isPointInRemoteTextInput(params.x, params.y, params.screenRegions);
 }

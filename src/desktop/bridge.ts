@@ -15,6 +15,14 @@ export interface RealAgentStatus {
   fps: number;
 }
 
+export interface RemoteScreenRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  textInput: boolean;
+}
+
 export interface RealAgentFrame {
   mimeType: string;
   width: number;
@@ -25,6 +33,7 @@ export interface RealAgentFrame {
   timestamp: number;
   locked?: boolean;
   desktopName?: string | null;
+  screenRegions?: RemoteScreenRegion[];
 }
 
 export interface LinuxDesktopStatus {
@@ -35,6 +44,9 @@ export interface LinuxDesktopStatus {
   screenWidth: number;
   screenHeight: number;
   fps: number;
+  audioReady?: boolean;
+  speakerStreaming?: boolean;
+  micStreaming?: boolean;
   error: string | null;
 }
 
@@ -77,7 +89,7 @@ export function createInitialLinuxStatus(): LinuxDesktopStatus {
     available: false,
     running: false,
     display: ':99',
-    osName: 'Debian GNU/Linux 12 (X11 Openbox)',
+    osName: 'Zorin OS Lite (Debian 12 · Openbox)',
     screenWidth: 1280,
     screenHeight: 720,
     fps: 0,

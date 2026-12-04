@@ -8,8 +8,10 @@ import {
   shouldBroadcastFrame,
   type LinuxDesktopStatus,
   type RealAgentFrame,
+  type RemoteScreenRegion,
 } from '../desktop/bridge.ts';
 import type { AppId } from '../desktop/types.ts';
+import { isS16LeChunkSilent } from '../utils/remoteAudio.ts';
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
@@ -22,24 +24,43 @@ const JPEG_EOI = Buffer.from([0xff, 0xd9]);
 
 type StatusListener = (status: LinuxDesktopStatus) => void;
 type FrameListener = (frame: RealAgentFrame) => void;
+export interface LinuxAudioChunk {
+  sampleRate: number;
+  channels: number;
+  data: string;
+}
+type AudioListener = (chunk: LinuxAudioChunk) => void;
 
 class RealLinuxDesktopManager {
   private status: LinuxDesktopStatus = createInitialLinuxStatus();
   private latestFrame: RealAgentFrame | null = null;
   private statusListeners = new Set<StatusListener>();
   private frameListeners = new Set<FrameListener>();
+  private audioListeners = new Set<AudioListener>();
 
   private xvfbProc: ChildProcess | null = null;
   private openboxProc: ChildProcess | null = null;
   private tint2Proc: ChildProcess | null = null;
   private pcmanfmProc: ChildProcess | null = null;
   private ffmpegProc: ChildProcess | null = null;
+  private pulseProc: ChildProcess | null = null;
+  private parecProc: ChildProcess | null = null;
+  private pacatProc: ChildProcess | null = null;
+  private audioReady = false;
+  private speakerSubscribers = 0;
+  private micActiveClients = 0;
+  private micBackpressure = false;
   private frameTimes: number[] = [];
   private lastBroadcastJpeg: Buffer | null = null;
   private lastBroadcastAt = 0;
+  private cachedScreenRegions: RemoteScreenRegion[] = [];
+  private lastRegionsAt = 0;
+  private regionsRefreshing = false;
   private startingPromise: Promise<LinuxDesktopStatus> | null = null;
   private installCorePromise: Promise<boolean> | null = null;
   private installChromiumPromise: Promise<boolean> | null = null;
+  private installZorinPromise: Promise<boolean> | null = null;
+  private installPulsePromise: Promise<boolean> | null = null;
   private aptQueue: Promise<unknown> = Promise.resolve();
 
   getStatus(): LinuxDesktopStatus {
@@ -60,12 +81,155 @@ class RealLinuxDesktopManager {
     return () => this.frameListeners.delete(fn);
   }
 
+  onAudio(fn: AudioListener): () => void {
+    this.audioListeners.add(fn);
+    return () => this.audioListeners.delete(fn);
+  }
+
   private emitStatus() {
     for (const fn of this.statusListeners) fn(this.status);
   }
 
+  private async refreshScreenRegions(force = false): Promise<void> {
+    if (!this.status.running) return;
+    const now = Date.now();
+    if (!force && now - this.lastRegionsAt < 600) return;
+    if (this.regionsRefreshing) return;
+    this.regionsRefreshing = true;
+    this.lastRegionsAt = now;
+
+    const env = this.env();
+    try {
+      const regions: RemoteScreenRegion[] = [];
+
+      // 1. Check override-redirect Rofi Zorin Start Menu search bar (top 58px is text input, list below is not)
+      try {
+        const { stdout: rofiOut } = await execFileAsync(
+          'xdotool',
+          ['search', '--onlyvisible', '--class', 'rofi'],
+          { env },
+        );
+        const rofiIds = rofiOut
+          .split(/\s+/)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        for (const wid of rofiIds.slice(-1)) {
+          const { stdout: geom } = await execFileAsync('xwininfo', ['-id', wid], { env });
+          if (!geom.includes('Map State: IsViewable')) continue;
+          const x = Number(geom.match(/Absolute upper-left X:\s+(-?\d+)/)?.[1] ?? NaN);
+          const y = Number(geom.match(/Absolute upper-left Y:\s+(-?\d+)/)?.[1] ?? NaN);
+          const w = Number(geom.match(/Width:\s+(\d+)/)?.[1] ?? NaN);
+          const h = Number(geom.match(/Height:\s+(\d+)/)?.[1] ?? NaN);
+          if ([x, y, w, h].every(Number.isFinite) && w > 0 && h > 0) {
+            const searchH = Math.min(58, h);
+            regions.push({ x, y, width: w, height: searchH, textInput: true });
+            if (h > searchH) {
+              regions.push({ x, y: y + searchH, width: w, height: h - searchH, textInput: false });
+            }
+          }
+        }
+      } catch {
+        // rofi not currently open
+      }
+
+      // 2. Walk _NET_CLIENT_LIST_STACKING top-to-bottom (Painter's order)
+      const { stdout: stackOut } = await execFileAsync(
+        'xprop',
+        ['-root', '_NET_CLIENT_LIST_STACKING'],
+        { env },
+      );
+      const hexIds = (stackOut.split('#')[1] || '')
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter((s) => /^0x[0-9a-fA-F]+$/.test(s) && s !== '0x0')
+        .reverse();
+
+      const perWindow = await Promise.all(
+        hexIds.map(async (hexId) => {
+          try {
+            const [propsRes, geomRes] = await Promise.all([
+              execFileAsync(
+                'xprop',
+                ['-id', hexId, 'WM_CLASS', '_NET_WM_STATE', '_NET_WM_WINDOW_TYPE'],
+                { env },
+              ),
+              execFileAsync('xwininfo', ['-id', hexId], { env }),
+            ]);
+            return { props: propsRes.stdout, geom: geomRes.stdout };
+          } catch {
+            return null;
+          }
+        }),
+      );
+
+      for (const item of perWindow) {
+        if (!item) continue;
+        const { props, geom } = item;
+        if (props.includes('_NET_WM_WINDOW_TYPE_DESKTOP')) continue;
+        if (props.includes('_NET_WM_STATE_HIDDEN')) continue;
+        if (!geom.includes('Map State: IsViewable')) continue;
+
+        const x = Number(geom.match(/Absolute upper-left X:\s+(-?\d+)/)?.[1] ?? NaN);
+        const y = Number(geom.match(/Absolute upper-left Y:\s+(-?\d+)/)?.[1] ?? NaN);
+        const w = Number(geom.match(/Width:\s+(\d+)/)?.[1] ?? NaN);
+        const h = Number(geom.match(/Height:\s+(\d+)/)?.[1] ?? NaN);
+        if (![x, y, w, h].every(Number.isFinite) || w <= 0 || h <= 0) continue;
+
+        const cls = props.toLowerCase();
+        const isDock = props.includes('_NET_WM_WINDOW_TYPE_DOCK');
+        const isTerminal =
+          cls.includes('xfce4-terminal') ||
+          cls.includes('lxterminal') ||
+          cls.includes('"xterm"') ||
+          cls.includes('gnome-terminal') ||
+          cls.includes('alacritty');
+        const isEditor =
+          cls.includes('mousepad') ||
+          cls.includes('leafpad') ||
+          cls.includes('gedit') ||
+          cls.includes('pluma');
+
+        // Include Openbox titlebar guard above non-dock windows so clicking titlebar/close never triggers keyboard
+        if (!isDock) {
+          const titleY = Math.max(0, y - 28);
+          const titleH = y - titleY;
+          if (titleH > 0) {
+            regions.push({
+              x: Math.max(0, x - 2),
+              y: titleY,
+              width: w + 4,
+              height: titleH,
+              textInput: false,
+            });
+          }
+        }
+
+        if (isTerminal) {
+          regions.push({ x, y, width: w, height: h, textInput: true });
+        } else if (isEditor) {
+          const menuH = Math.min(44, h);
+          regions.push({ x, y, width: w, height: menuH, textInput: false });
+          if (h > menuH) {
+            regions.push({ x, y: y + menuH, width: w, height: h - menuH, textInput: true });
+          }
+        } else {
+          regions.push({ x, y, width: w, height: h, textInput: false });
+        }
+      }
+
+      this.cachedScreenRegions = regions;
+    } catch {
+      // keep previous regions on transient X11 errors
+    } finally {
+      this.regionsRefreshing = false;
+    }
+  }
+
   private emitFrame(jpeg: Buffer, force = false): RealAgentFrame {
     const now = Date.now();
+    if (now - this.lastRegionsAt >= 600) {
+      void this.refreshScreenRegions(false);
+    }
     const frame: RealAgentFrame = {
       mimeType: 'image/jpeg',
       width: SCREEN_W,
@@ -74,6 +238,7 @@ class RealLinuxDesktopManager {
       cursorX: 0,
       cursorY: 0,
       timestamp: now,
+      screenRegions: this.cachedScreenRegions,
     };
     this.latestFrame = frame;
 
@@ -91,7 +256,10 @@ class RealLinuxDesktopManager {
         await new Promise((r) => setTimeout(r, delayMs));
       }
       const tmpSnap = '/tmp/claude_x11_snap.jpg';
-      await execFileAsync('scrot', ['-o', '-q', '80', tmpSnap], { env: this.env() });
+      await Promise.all([
+        execFileAsync('scrot', ['-o', '-q', '80', tmpSnap], { env: this.env() }),
+        this.refreshScreenRegions(true),
+      ]);
       const buf = fs.readFileSync(tmpSnap);
       this.emitFrame(buf, true);
     } catch {
@@ -118,6 +286,11 @@ class RealLinuxDesktopManager {
       DISPLAY,
       HOME: '/root',
       XDG_RUNTIME_DIR: '/tmp/xdg-runtime-root',
+      XDG_DATA_DIRS: '/root/.local/share:/usr/local/share:/usr/share',
+      GTK_THEME: fs.existsSync('/usr/share/themes/Arc-Dark') ? 'Arc-Dark' : 'Adwaita:dark',
+      PULSE_SERVER: 'unix:/tmp/xdg-runtime-root/pulse/native',
+      PULSE_SINK: 'zorin_speaker',
+      PULSE_SOURCE: 'zorin_mic',
     };
   }
 
@@ -305,26 +478,362 @@ class RealLinuxDesktopManager {
     return this.installChromiumPromise;
   }
 
+  private async ensureZorinThemeInstalled(): Promise<boolean> {
+    const hasPapirus = fs.existsSync('/usr/share/icons/Papirus-Dark');
+    const hasArc = fs.existsSync('/usr/share/themes/Arc-Dark');
+    const hasRofi = await this.hasBinary('rofi');
+    if (hasPapirus && hasArc && hasRofi) return true;
+    if (this.installZorinPromise) return this.installZorinPromise;
+
+    this.installZorinPromise = this.enqueueApt(async () => {
+      try {
+        const missing: string[] = [];
+        if (!fs.existsSync('/usr/share/icons/Papirus-Dark')) missing.push('papirus-icon-theme');
+        if (!fs.existsSync('/usr/share/themes/Arc-Dark')) missing.push('arc-theme');
+        if (!(await this.hasBinary('rofi'))) missing.push('rofi');
+        if (missing.length === 0) return true;
+
+        console.log('Installing Zorin OS lightweight theme packages in background:', missing.join(', '));
+        await this.runShellNoStdin(buildNonInteractiveAptInstallCmd(missing), 240000);
+        this.prepareDesktopConfigs();
+        await execFileAsync('openbox', ['--reconfigure'], { env: this.env() }).catch(() => {});
+        return true;
+      } catch (err) {
+        console.warn('Background Zorin theme install skipped:', (err as Error).message.slice(0, 180));
+        return false;
+      } finally {
+        this.installZorinPromise = null;
+      }
+    });
+
+    return this.installZorinPromise;
+  }
+
+  private async ensurePulseAudioInstalled(): Promise<boolean> {
+    if ((await this.hasBinary('pulseaudio')) && (await this.hasBinary('pactl'))) {
+      return true;
+    }
+    if (this.installPulsePromise) return this.installPulsePromise;
+
+    this.installPulsePromise = this.enqueueApt(async () => {
+      try {
+        if ((await this.hasBinary('pulseaudio')) && (await this.hasBinary('pactl'))) {
+          return true;
+        }
+        console.log('Installing PulseAudio virtual speaker/mic packages in background...');
+        await this.runShellNoStdin(
+          buildNonInteractiveAptInstallCmd(['pulseaudio', 'pulseaudio-utils']),
+          240000,
+        );
+        if (this.status.running && !this.audioReady) {
+          await this.startPulseAudio();
+        }
+        return this.audioReady;
+      } catch (err) {
+        console.warn('Background PulseAudio install skipped:', (err as Error).message.slice(0, 180));
+        return false;
+      } finally {
+        this.installPulsePromise = null;
+      }
+    });
+
+    return this.installPulsePromise;
+  }
+
+  private async startPulseAudio(): Promise<boolean> {
+    if (!(await this.hasBinary('pulseaudio')) || !(await this.hasBinary('pactl'))) {
+      void this.ensurePulseAudioInstalled();
+      return false;
+    }
+
+    const env = this.env();
+    // Reuse existing PulseAudio socket if already healthy
+    try {
+      await execFileAsync('pactl', ['info'], { env });
+      await execFileAsync('pactl', ['set-default-sink', 'zorin_speaker'], { env }).catch(() => {});
+      await execFileAsync('pactl', ['set-default-source', 'zorin_mic'], { env }).catch(() => {});
+      this.audioReady = true;
+      this.status = { ...this.status, audioReady: true };
+      this.emitStatus();
+      return true;
+    } catch {
+      // start fresh pulseaudio instance
+    }
+
+    if (this.pulseProc) {
+      this.pulseProc.kill('SIGTERM');
+      this.pulseProc = null;
+    }
+    try {
+      fs.rmSync('/tmp/xdg-runtime-root/pulse', { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+
+    let exitedEarly = false;
+    this.pulseProc = this.spawnSafe(
+      'pulseaudio',
+      [
+        '--daemonize=no',
+        '--exit-idle-time=-1',
+        '--disallow-exit',
+        '--disable-shm=yes',
+        '--no-cpu-limit',
+        '--use-pid-file=no',
+        '--log-level=error',
+        '-n',
+        '-L',
+        'module-native-protocol-unix auth-anonymous=1 socket=/tmp/xdg-runtime-root/pulse/native',
+        '-L',
+        'module-null-sink sink_name=zorin_speaker sink_properties=device.description=Zorin_Speaker',
+        '-L',
+        'module-null-sink sink_name=zorin_mic_sink sink_properties=device.description=Zorin_Mic_Sink',
+        '-L',
+        'module-virtual-source master=zorin_mic_sink.monitor source_name=zorin_mic source_properties=device.description=Zorin_Microphone',
+        '-L',
+        'module-always-sink',
+      ],
+      { env, stdio: 'ignore' },
+    );
+    this.pulseProc.once('exit', () => {
+      exitedEarly = true;
+      this.audioReady = false;
+      this.status = {
+        ...this.status,
+        audioReady: false,
+        speakerStreaming: false,
+        micStreaming: false,
+      };
+      this.emitStatus();
+    });
+
+    for (let i = 0; i < 20; i++) {
+      if (exitedEarly) break;
+      try {
+        await execFileAsync('pactl', ['info'], { env });
+        await execFileAsync('pactl', ['set-default-sink', 'zorin_speaker'], { env }).catch(() => {});
+        await execFileAsync('pactl', ['set-default-source', 'zorin_mic'], { env }).catch(() => {});
+        this.audioReady = true;
+        this.status = { ...this.status, audioReady: true };
+        this.emitStatus();
+        if (this.speakerSubscribers > 0) this.startSpeakerCapture();
+        if (this.micActiveClients > 0) this.startMicPlayback();
+        return true;
+      } catch {
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    }
+    return false;
+  }
+
+  private startSpeakerCapture(): void {
+    if (this.parecProc || !this.audioReady) return;
+    const env = this.env();
+    const proc = this.spawnSafe(
+      'parec',
+      [
+        '--device=zorin_speaker.monitor',
+        '--format=s16le',
+        '--rate=24000',
+        '--channels=1',
+        '--latency-msec=40',
+        '--process-time-msec=10',
+        '--raw',
+      ],
+      { env, stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    this.parecProc = proc;
+    this.status = { ...this.status, speakerStreaming: true };
+    this.emitStatus();
+
+    const frameBytes = 1920; // 40ms @ 24kHz mono 16-bit PCM
+    let buffer: Buffer = Buffer.alloc(0);
+    let wasAudible = false;
+
+    proc.stdout?.on('data', (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (buffer.length >= frameBytes) {
+        const frame = buffer.subarray(0, frameBytes);
+        buffer = buffer.subarray(frameBytes);
+        const silent = isS16LeChunkSilent(frame, 6);
+        if (silent && !wasAudible) {
+          continue;
+        }
+        wasAudible = !silent;
+        const payload: LinuxAudioChunk = {
+          sampleRate: 24000,
+          channels: 1,
+          data: frame.toString('base64'),
+        };
+        for (const fn of this.audioListeners) {
+          fn(payload);
+        }
+      }
+    });
+
+    proc.on('exit', () => {
+      if (this.parecProc === proc) {
+        this.parecProc = null;
+        this.status = { ...this.status, speakerStreaming: false };
+        this.emitStatus();
+        if (this.speakerSubscribers > 0 && this.status.running && this.audioReady) {
+          setTimeout(() => {
+            if (this.speakerSubscribers > 0 && this.audioReady) {
+              this.startSpeakerCapture();
+            }
+          }, 800);
+        }
+      }
+    });
+  }
+
+  private stopSpeakerCapture(): void {
+    if (this.parecProc) {
+      this.parecProc.kill('SIGTERM');
+      this.parecProc = null;
+    }
+    if (this.status.speakerStreaming) {
+      this.status = { ...this.status, speakerStreaming: false };
+      this.emitStatus();
+    }
+  }
+
+  private startMicPlayback(): void {
+    if (this.pacatProc || !this.audioReady) return;
+    const env = this.env();
+    const proc = this.spawnSafe(
+      'pacat',
+      [
+        '--playback',
+        '--device=zorin_mic_sink',
+        '--format=s16le',
+        '--rate=16000',
+        '--channels=1',
+        '--latency-msec=40',
+        '--process-time-msec=10',
+        '--raw',
+      ],
+      { env, stdio: ['pipe', 'ignore', 'ignore'] },
+    );
+    this.pacatProc = proc;
+    this.micBackpressure = false;
+    proc.stdin?.on('drain', () => {
+      this.micBackpressure = false;
+    });
+    proc.on('exit', () => {
+      if (this.pacatProc === proc) {
+        this.pacatProc = null;
+        this.micBackpressure = false;
+        if (this.status.micStreaming) {
+          this.status = { ...this.status, micStreaming: false };
+          this.emitStatus();
+        }
+      }
+    });
+    this.status = { ...this.status, micStreaming: true };
+    this.emitStatus();
+  }
+
+  private stopMicPlayback(): void {
+    if (this.pacatProc) {
+      try {
+        this.pacatProc.stdin?.end();
+      } catch {
+        // ignore
+      }
+      this.pacatProc.kill('SIGTERM');
+      this.pacatProc = null;
+    }
+    this.micBackpressure = false;
+    if (this.status.micStreaming) {
+      this.status = { ...this.status, micStreaming: false };
+      this.emitStatus();
+    }
+  }
+
+  setAudioSubscriptionCounts(speakerCount: number, micCount: number): void {
+    this.speakerSubscribers = Math.max(0, speakerCount);
+    this.micActiveClients = Math.max(0, micCount);
+
+    if (this.speakerSubscribers > 0) {
+      if (this.audioReady) {
+        this.startSpeakerCapture();
+      } else if (this.status.running) {
+        void this.startPulseAudio();
+      }
+    } else {
+      this.stopSpeakerCapture();
+    }
+
+    if (this.micActiveClients > 0) {
+      if (this.audioReady) {
+        this.startMicPlayback();
+      } else if (this.status.running) {
+        void this.startPulseAudio();
+      }
+    } else {
+      this.stopMicPlayback();
+    }
+  }
+
+  pushMicAudioBase64(base64Pcm: string): void {
+    if (!this.status.running || !this.audioReady || !base64Pcm) return;
+    if (!this.pacatProc || !this.pacatProc.stdin || this.pacatProc.stdin.destroyed) {
+      this.startMicPlayback();
+    }
+    const stdin = this.pacatProc?.stdin;
+    if (!stdin || stdin.destroyed || this.micBackpressure) return;
+    const pcm = Buffer.from(base64Pcm, 'base64');
+    if (pcm.length === 0 || pcm.length > 32768) return;
+    const ok = stdin.write(pcm);
+    if (!ok) {
+      this.micBackpressure = true;
+    }
+  }
+
   private prepareDesktopConfigs(): void {
     fs.mkdirSync('/tmp/xdg-runtime-root', { recursive: true, mode: 0o700 });
     fs.mkdirSync('/root/Desktop', { recursive: true });
     fs.mkdirSync('/root/Projects', { recursive: true });
     fs.mkdirSync('/root/.config/tint2', { recursive: true });
     fs.mkdirSync('/root/.config/openbox', { recursive: true });
+    fs.mkdirSync('/root/.config/gtk-3.0', { recursive: true });
+    fs.mkdirSync('/root/.config/xfce4/terminal', { recursive: true });
+    fs.mkdirSync('/root/.config/rofi', { recursive: true });
+    fs.mkdirSync('/root/.config/pulse', { recursive: true });
+    fs.mkdirSync('/root/.local/share/applications', { recursive: true });
+    fs.mkdirSync('/root/.themes/ZorinDark/openbox-3', { recursive: true });
 
-    const welcomePath = '/root/Desktop/README_Claude.txt';
+    fs.writeFileSync(
+      '/root/.config/pulse/client.conf',
+      [
+        'autospawn = no',
+        'default-server = unix:/tmp/xdg-runtime-root/pulse/native',
+        'enable-shm = no',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      '/root/.asoundrc',
+      ['pcm.!default {', '  type pulse', '}', 'ctl.!default {', '  type pulse', '}'].join('\n'),
+    );
+
+    const hasArcDark = fs.existsSync('/usr/share/themes/Arc-Dark');
+    const hasPapirusDark = fs.existsSync('/usr/share/icons/Papirus-Dark');
+    const gtkTheme = hasArcDark ? 'Arc-Dark' : 'Adwaita';
+    const iconTheme = hasPapirusDark ? 'Papirus-Dark' : 'Adwaita';
+
+    const welcomePath = '/root/Desktop/README_Zorin.txt';
     if (!fs.existsSync(welcomePath)) {
       fs.writeFileSync(
         welcomePath,
         [
-          'Debian GNU/Linux 12 (Bookworm) — Dedicated Claude AI Desktop',
-          '===========================================================',
+          'Zorin OS Lite Interface (Debian 12 · Render Optimized)',
+          '====================================================',
           '',
           'Display:   :99 (1280x720 X11)',
-          'WM/Panel:  Openbox + Tint2 + PCManFM',
-          'Apps:      Chromium, XFCE4 Terminal, Mousepad, PCManFM, Galculator',
-          '',
-          'Connected via MCP (/mcp & /sse) and streamed live over WebSocket.',
+          'Theme:     ZorinDark Openbox + Arc-Dark GTK + Papirus-Dark Icons',
+          'Taskbar:   Tint2 Zorin Bottom Panel + Rofi Start Launcher',
+          'Apps:      Chromium, Terminal, Fayllar (PCManFM), Mousepad, Kalkulyator',
         ].join('\n'),
         'utf8',
       );
@@ -334,18 +843,28 @@ class RealLinuxDesktopManager {
     if (!fs.existsSync(demoJs)) {
       fs.writeFileSync(
         demoJs,
-        'import os from "node:os";\nconsole.log("Hello from real Debian Linux!", os.release(), process.version);\n',
+        'import os from "node:os";\nconsole.log("Zorin OS Lite (Render Edition) ready!", os.release(), process.version);\n',
         'utf8',
       );
     }
 
-    // Desktop shortcuts
+    const startIconPath = path.resolve(process.cwd(), 'src/assets/images/zorin_start_icon.png');
+    const wpPath = fs.existsSync(
+      path.resolve(process.cwd(), 'src/assets/images/zorin_os_wallpaper.jpg'),
+    )
+      ? path.resolve(process.cwd(), 'src/assets/images/zorin_os_wallpaper.jpg')
+      : path.resolve(process.cwd(), 'src/assets/images/win10_hero_wallpaper_1795102455685.jpg');
+
+    const chromiumExec =
+      'chromium --no-sandbox --disable-dev-shm-usage --disable-gpu --disable-software-rasterizer --renderer-process-limit=2';
+
+    // Desktop & Start menu app shortcuts
     const shortcuts: Array<{ file: string; name: string; exec: string; icon: string }> = [
       {
         file: 'chromium.desktop',
-        name: 'Chromium Browser',
-        exec: 'chromium --no-sandbox --disable-dev-shm-usage --disable-gpu',
-        icon: 'web-browser',
+        name: 'Chromium',
+        exec: chromiumExec,
+        icon: hasPapirusDark ? 'chromium' : 'web-browser',
       },
       {
         file: 'terminal.desktop',
@@ -355,78 +874,325 @@ class RealLinuxDesktopManager {
       },
       {
         file: 'files.desktop',
-        name: 'File Manager',
+        name: 'Fayllar',
         exec: 'pcmanfm /root',
         icon: 'system-file-manager',
       },
       {
         file: 'mousepad.desktop',
-        name: 'Mousepad Editor',
+        name: 'Matn Muharriri',
         exec: 'mousepad',
         icon: 'accessories-text-editor',
       },
       {
         file: 'galculator.desktop',
-        name: 'Calculator',
+        name: 'Kalkulyator',
         exec: 'galculator',
         icon: 'accessories-calculator',
       },
     ];
 
     for (const s of shortcuts) {
-      const p = path.join('/root/Desktop', s.file);
-      fs.writeFileSync(
-        p,
-        `[Desktop Entry]\nType=Application\nName=${s.name}\nExec=${s.exec}\nIcon=${s.icon}\nTerminal=false\n`,
-        { mode: 0o755 },
-      );
+      const desktopContent = `[Desktop Entry]\nType=Application\nName=${s.name}\nExec=${s.exec}\nIcon=${s.icon}\nTerminal=false\nCategories=Utility;\n`;
+      fs.writeFileSync(path.join('/root/Desktop', s.file), desktopContent, { mode: 0o755 });
+      fs.writeFileSync(path.join('/root/.local/share/applications', `zorin-${s.file}`), desktopContent, {
+        mode: 0o755,
+      });
     }
 
-    // Clean modern dark tint2 panel config
+    fs.writeFileSync(
+      '/root/.local/share/applications/zorin-monitor.desktop',
+      '[Desktop Entry]\nType=Application\nName=Tizim Monitori\nExec=xfce4-terminal --geometry=88x24+120+80 -e top\nIcon=utilities-system-monitor\nTerminal=false\nCategories=System;\n',
+      { mode: 0o755 },
+    );
+
+    // Bottom-left Zorin Start button entry (stored outside Desktop)
+    fs.writeFileSync(
+      '/root/.config/zorin-start.desktop',
+      [
+        '[Desktop Entry]',
+        'Type=Application',
+        'Name=Zorin Menu',
+        'Exec=rofi -show drun -theme /root/.config/rofi/zorin-menu.rasi',
+        `Icon=${fs.existsSync(startIconPath) ? startIconPath : 'start-here'}`,
+        'Terminal=false',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+
+    // GTK 3 & GTK 2 Dark Theme (Zorin OS style)
+    fs.writeFileSync(
+      '/root/.config/gtk-3.0/settings.ini',
+      [
+        '[Settings]',
+        `gtk-theme-name=${gtkTheme}`,
+        `gtk-icon-theme-name=${iconTheme}`,
+        'gtk-font-name=DejaVu Sans 10',
+        'gtk-cursor-theme-name=Adwaita',
+        'gtk-application-prefer-dark-theme=1',
+        'gtk-enable-animations=0',
+      ].join('\n'),
+    );
+
+    fs.writeFileSync(
+      '/root/.gtkrc-2.0',
+      [
+        `gtk-theme-name="${gtkTheme}"`,
+        `gtk-icon-theme-name="${iconTheme}"`,
+        'gtk-font-name="DejaVu Sans 10"',
+        'gtk-cursor-theme-name="Adwaita"',
+      ].join('\n'),
+    );
+
+    // XFCE4 Terminal Zorin Dark theme
+    fs.writeFileSync(
+      '/root/.config/xfce4/terminal/terminalrc',
+      [
+        '[Configuration]',
+        'FontName=DejaVu Sans Mono 10',
+        'ColorForeground=#e6edf6',
+        'ColorBackground=#0f1722',
+        'ColorCursor=#15a6f0',
+        'ColorSelectionBackground=#1d4ed8',
+        'ColorPalette=#0b121e;#f87171;#34d399;#fbbf24;#38bdf8;#a78bfa;#22d3ee;#cbd5e1;#475569;#fca5a5;#6ee7b7;#fde68a;#7dd3fc;#c4b5fd;#67e8f9;#f8fafc',
+        'ScrollingBar=TERMINAL_SCROLLBAR_NONE',
+        'MiscMenubarDefault=FALSE',
+        'MiscAlwaysShowTabs=FALSE',
+        'MiscShowUnsafePasteDialog=FALSE',
+      ].join('\n'),
+    );
+
+    // ZorinDark Openbox Window Decoration Theme
+    fs.writeFileSync(
+      '/root/.themes/ZorinDark/openbox-3/themerc',
+      [
+        'border.width: 1',
+        'padding.width: 10',
+        'padding.height: 7',
+        'window.client.padding.width: 0',
+        'window.client.padding.height: 0',
+        'window.handle.width: 0',
+        'window.active.border.color: #1e3a5f',
+        'window.inactive.border.color: #162233',
+        'window.active.title.bg: flat solid',
+        'window.active.title.bg.color: #151e2c',
+        'window.active.label.bg: parentrelative',
+        'window.active.label.text.color: #f1f5f9',
+        'window.active.button.unpressed.bg: parentrelative',
+        'window.active.button.unpressed.image.color: #94a3b8',
+        'window.active.button.hover.bg: flat solid',
+        'window.active.button.hover.bg.color: #1e2d42',
+        'window.active.button.hover.image.color: #ffffff',
+        'window.active.button.pressed.bg: flat solid',
+        'window.active.button.pressed.bg.color: #15a6f0',
+        'window.active.button.pressed.image.color: #ffffff',
+        'window.active.button.close.hover.bg: flat solid',
+        'window.active.button.close.hover.bg.color: #dc2626',
+        'window.active.button.close.hover.image.color: #ffffff',
+        'window.inactive.title.bg: flat solid',
+        'window.inactive.title.bg.color: #0e1520',
+        'window.inactive.label.bg: parentrelative',
+        'window.inactive.label.text.color: #64748b',
+        'window.inactive.button.unpressed.bg: parentrelative',
+        'window.inactive.button.unpressed.image.color: #475569',
+        'menu.border.width: 1',
+        'menu.border.color: #1e3a5f',
+        'menu.title.bg: flat solid',
+        'menu.title.bg.color: #0f1722',
+        'menu.title.text.color: #38bdf8',
+        'menu.items.bg: flat solid',
+        'menu.items.bg.color: #131d2c',
+        'menu.items.text.color: #e2e8f0',
+        'menu.items.active.bg: flat solid',
+        'menu.items.active.bg.color: #15a6f0',
+        'menu.items.active.text.color: #ffffff',
+        'window.active.label.text.font: shadow=n:Bold:size=9',
+        'window.inactive.label.text.font: shadow=n:size=9',
+        'menu.items.font: size=9',
+        'osd.bg: flat solid',
+        'osd.bg.color: #0f1722',
+        'osd.border.width: 1',
+        'osd.border.color: #15a6f0',
+        'osd.label.text.color: #f8fafc',
+      ].join('\n'),
+    );
+
+    // Openbox rc.xml with ZorinDark theme, 46px bottom taskbar margin, and Super_L Start Menu keybind
+    fs.writeFileSync(
+      '/root/.config/openbox/rc.xml',
+      `<?xml version="1.0" encoding="UTF-8"?>
+<openbox_config xmlns="http://openbox.org/3.4/rc">
+  <resistance><strength>10</strength><screen_edge_strength>20</screen_edge_strength></resistance>
+  <focus><focusNew>yes</focusNew><followMouse>no</followMouse></focus>
+  <placement><policy>Smart</policy><center>yes</center></placement>
+  <theme>
+    <name>ZorinDark</name>
+    <titleLayout>NLIMC</titleLayout>
+    <keepBorder>yes</keepBorder>
+    <animateIconify>no</animateIconify>
+    <font place="ActiveWindow"><name>DejaVu Sans</name><size>9</size><weight>Bold</weight><slant>Normal</slant></font>
+    <font place="InactiveWindow"><name>DejaVu Sans</name><size>9</size><weight>Normal</weight><slant>Normal</slant></font>
+    <font place="MenuHeader"><name>DejaVu Sans</name><size>9</size><weight>Bold</weight><slant>Normal</slant></font>
+    <font place="MenuItem"><name>DejaVu Sans</name><size>9</size><weight>Normal</weight><slant>Normal</slant></font>
+  </theme>
+  <desktops><number>1</number><firstdesk>1</firstdesk><names><name>Zorin Desktop</name></names></desktops>
+  <margins><top>0</top><bottom>46</bottom><left>0</left><right>0</right></margins>
+  <keyboard>
+    <keybind key="Super_L"><action name="Execute"><command>rofi -show drun -theme /root/.config/rofi/zorin-menu.rasi</command></action></keybind>
+    <keybind key="A-space"><action name="Execute"><command>rofi -show drun -theme /root/.config/rofi/zorin-menu.rasi</command></action></keybind>
+    <keybind key="A-Tab"><action name="NextWindow"><finalactions><action name="Focus"/><action name="Raise"/><action name="Unshade"/></finalactions></action></keybind>
+    <keybind key="A-F4"><action name="Close"/></keybind>
+    <keybind key="W-d"><action name="ToggleShowDesktop"/></keybind>
+  </keyboard>
+  <mouse>
+    <context name="Frame">
+      <mousebind button="A-Left" action="Press"><action name="Focus"/><action name="Raise"/></mousebind>
+      <mousebind button="A-Left" action="Drag"><action name="Move"/></mousebind>
+      <mousebind button="A-Right" action="Drag"><action name="Resize"/></mousebind>
+    </context>
+    <context name="Titlebar">
+      <mousebind button="Left" action="Drag"><action name="Move"/></mousebind>
+      <mousebind button="Left" action="DoubleClick"><action name="ToggleMaximize"/></mousebind>
+    </context>
+    <context name="Top"><mousebind button="Left" action="Drag"><action name="Resize"><edge>top</edge></action></mousebind></context>
+    <context name="Bottom"><mousebind button="Left" action="Drag"><action name="Resize"><edge>bottom</edge></action></mousebind></context>
+    <context name="Left"><mousebind button="Left" action="Drag"><action name="Resize"><edge>left</edge></action></mousebind></context>
+    <context name="Right"><mousebind button="Left" action="Drag"><action name="Resize"><edge>right</edge></action></mousebind></context>
+    <context name="Iconify"><mousebind button="Left" action="Click"><action name="Iconify"/></mousebind></context>
+    <context name="Maximize"><mousebind button="Left" action="Click"><action name="ToggleMaximize"/></mousebind></context>
+    <context name="Close"><mousebind button="Left" action="Click"><action name="Close"/></mousebind></context>
+    <context name="Root">
+      <mousebind button="Right" action="Press"><action name="ShowMenu"><menu>root-menu</menu></action></mousebind>
+    </context>
+  </mouse>
+  <menu><file>menu.xml</file><hideDelay>200</hideDelay></menu>
+</openbox_config>`,
+    );
+
+    // Rofi Zorin OS Start Launcher Theme (bottom-left floating card)
+    fs.writeFileSync(
+      '/root/.config/rofi/zorin-menu.rasi',
+      [
+        'configuration {',
+        '  modi: "drun";',
+        '  display-drun: "Zorin";',
+        '  show-icons: true;',
+        `  icon-theme: "${iconTheme}";`,
+        '  drun-display-format: "{name}";',
+        '  font: "DejaVu Sans 10";',
+        '}',
+        '* {',
+        '  background-color: transparent;',
+        '  text-color: #e2e8f0;',
+        '}',
+        'window {',
+        '  location: southwest;',
+        '  anchor: southwest;',
+        '  x-offset: 8px;',
+        '  y-offset: -48px;',
+        '  width: 340px;',
+        '  background-color: #0e1726;',
+        '  border: 1px;',
+        '  border-color: #15a6f0;',
+        '  border-radius: 12px;',
+        '  padding: 12px;',
+        '}',
+        'mainbox { spacing: 10px; children: [ inputbar, listview ]; }',
+        'inputbar {',
+        '  background-color: #172336;',
+        '  border: 1px;',
+        '  border-color: #273b56;',
+        '  border-radius: 8px;',
+        '  padding: 8px 10px;',
+        '  children: [ prompt, entry ];',
+        '}',
+        'prompt { text-color: #38bdf8; margin: 0 8px 0 0; }',
+        'entry { placeholder: "Ilovalarni qidirish..."; placeholder-color: #64748b; }',
+        'listview { lines: 8; spacing: 4px; scrollbar: false; }',
+        'element { padding: 8px 10px; border-radius: 8px; spacing: 10px; }',
+        'element selected { background-color: #15a6f0; text-color: #ffffff; }',
+        'element-icon { size: 22px; }',
+        'element-text { vertical-align: 0.5; }',
+      ].join('\n'),
+    );
+
+    // Zorin OS translucent bottom tint2 taskbar (Start Button + Pinned Apps + Window Pills + Clock)
     fs.writeFileSync(
       '/root/.config/tint2/tint2rc',
       [
+        '# Background 1: Zorin translucent dark glass panel',
         'rounded = 0',
-        'background_color = #0f172a 95',
         'border_width = 1',
-        'border_color = #1e293b 100',
+        'border_sides = T',
+        'background_color = #0b121e 92',
+        'border_color = #1e3a5f 100',
+        '',
+        '# Background 2: Active window pill with Zorin blue bottom indicator',
+        'rounded = 6',
+        'border_width = 2',
+        'border_sides = B',
+        'background_color = #172b47 90',
+        'border_color = #15a6f0 100',
+        '',
+        '# Background 3: Inactive window hover/subtle pill',
+        'rounded = 6',
+        'border_width = 0',
+        'background_color = #162233 55',
+        '',
         'panel_items = LTSC',
-        'panel_size = 100% 38',
+        'panel_size = 100% 44',
+        'panel_margin = 0 0',
+        'panel_padding = 8 4 8',
         'panel_position = bottom center horizontal',
         'panel_layer = top',
-        'taskbar_mode = single_desktop',
-        'taskbar_padding = 4 2 4',
-        'taskbar_background_id = 0',
-        'task_text = 1',
-        'task_icon = 1',
-        'task_maximum_size = 180 34',
-        'task_padding = 6 4 6',
-        'task_font = DejaVu Sans 9',
-        'task_font_color = #e2e8f0 100',
-        'task_active_font_color = #ffffff 100',
-        'task_active_background_id = 2',
-        'rounded = 0',
-        'background_color = #0078d4 90',
-        'border_width = 0',
-        'launcher_padding = 6 4 6',
-        'launcher_icon_size = 22',
-        'launcher_item_app = /root/Desktop/terminal.desktop',
+        'panel_background_id = 1',
+        'strut_policy = follow_size',
+        '',
+        'launcher_padding = 4 2 8',
+        'launcher_background_id = 0',
+        'launcher_icon_size = 24',
+        `launcher_icon_theme = ${hasPapirusDark ? 'Papirus' : iconTheme}`,
+        'launcher_item_app = /root/.config/zorin-start.desktop',
         'launcher_item_app = /root/Desktop/files.desktop',
         'launcher_item_app = /root/Desktop/chromium.desktop',
+        'launcher_item_app = /root/Desktop/terminal.desktop',
         'launcher_item_app = /root/Desktop/mousepad.desktop',
+        '',
+        'taskbar_mode = single_desktop',
+        'taskbar_padding = 6 2 6',
+        'taskbar_background_id = 0',
+        'taskbar_active_background_id = 0',
+        'task_text = 1',
+        'task_icon = 1',
+        'task_centered = 0',
+        'task_maximum_size = 175 34',
+        'task_padding = 10 4 6',
+        'task_font = DejaVu Sans 9',
+        'task_font_color = #cbd5e1 100',
+        'task_active_font_color = #ffffff 100',
+        'task_background_id = 3',
+        'task_active_background_id = 2',
+        'mouse_left = toggle_iconify',
+        'mouse_middle = close',
+        '',
+        'systray_padding = 6 4 6',
+        'systray_background_id = 0',
+        'systray_icon_size = 18',
+        '',
         'time1_format = %H:%M',
-        'time2_format = %Y-%m-%d',
+        'time2_format = %d.%m.%Y',
         'time1_font = DejaVu Sans Bold 9',
         'time2_font = DejaVu Sans 8',
         'clock_font_color = #f8fafc 100',
         'clock_padding = 10 2',
+        'clock_background_id = 0',
       ].join('\n'),
     );
 
     fs.mkdirSync('/root/.config/pcmanfm/default', { recursive: true });
-    const wpPath = path.resolve(
-      process.cwd(),
-      'src/assets/images/win10_hero_wallpaper_1795102455685.jpg',
+    fs.writeFileSync(
+      '/root/.config/pcmanfm/default/pcmanfm.conf',
+      ['[config]', 'bm_open_method=0', '[desktop]', 'wallpaper_mode=stretch'].join('\n'),
     );
     fs.writeFileSync(
       '/root/.config/pcmanfm/default/desktop-items-0.conf',
@@ -435,11 +1201,11 @@ class RealLinuxDesktopManager {
         fs.existsSync(wpPath) ? 'wallpaper_mode=stretch' : 'wallpaper_mode=color',
         'wallpaper_common=1',
         ...(fs.existsSync(wpPath) ? [`wallpaper=${wpPath}`] : []),
-        'desktop_bg=#0B1D36',
-        'desktop_fg=#ffffff',
-        'desktop_shadow=#000000',
-        'desktop_font=DejaVu Sans 10',
-        'show_wm_menu=1',
+        'desktop_bg=#061121',
+        'desktop_fg=#f1f5f9',
+        'desktop_shadow=#020617',
+        'desktop_font=DejaVu Sans 9',
+        'show_wm_menu=0',
         'show_documents=0',
         'show_trash=0',
         'show_mounts=0',
@@ -450,12 +1216,14 @@ class RealLinuxDesktopManager {
       '/root/.config/openbox/menu.xml',
       `<?xml version="1.0" encoding="UTF-8"?>
 <openbox_menu xmlns="http://openbox.org/3.4/menu">
-  <menu id="root-menu" label="Linux Applications">
-    <item label="Terminal (xfce4-terminal)"><action name="Execute"><command>xfce4-terminal</command></action></item>
-    <item label="Chromium Browser"><action name="Execute"><command>chromium --no-sandbox --disable-dev-shm-usage --disable-gpu</command></action></item>
-    <item label="File Manager (PCManFM)"><action name="Execute"><command>pcmanfm /root</command></action></item>
-    <item label="Mousepad Editor"><action name="Execute"><command>mousepad</command></action></item>
-    <item label="Calculator"><action name="Execute"><command>galculator</command></action></item>
+  <menu id="root-menu" label="Zorin OS Lite">
+    <item label="Zorin Ilovalar Menyusi"><action name="Execute"><command>rofi -show drun -theme /root/.config/rofi/zorin-menu.rasi</command></action></item>
+    <separator />
+    <item label="Terminal"><action name="Execute"><command>xfce4-terminal</command></action></item>
+    <item label="Chromium Brauzer"><action name="Execute"><command>${chromiumExec}</command></action></item>
+    <item label="Fayllar (PCManFM)"><action name="Execute"><command>pcmanfm /root</command></action></item>
+    <item label="Matn Muharriri"><action name="Execute"><command>mousepad</command></action></item>
+    <item label="Kalkulyator"><action name="Execute"><command>galculator</command></action></item>
   </menu>
 </openbox_menu>`,
     );
@@ -512,8 +1280,8 @@ class RealLinuxDesktopManager {
         }
 
         const env = this.env();
-        // Solid slate desktop backdrop fallback before pcmanfm paints wallpaper
-        await execFileAsync('xsetroot', ['-solid', '#0B1D36', '-cursor_name', 'left_ptr'], { env }).catch(
+        // Solid Zorin deep-navy backdrop fallback before pcmanfm paints wallpaper
+        await execFileAsync('xsetroot', ['-solid', '#061121', '-cursor_name', 'left_ptr'], { env }).catch(
           () => {},
         );
 
@@ -527,15 +1295,15 @@ class RealLinuxDesktopManager {
           this.pcmanfmProc = this.spawnSafe('pcmanfm', ['--desktop'], { env, stdio: 'ignore' });
         }
 
-        // Open welcome readme + terminal cleanly without cluttering desktop icons
-        if (await this.hasBinary('mousepad')) {
-          this.spawnSafe('mousepad', ['/root/Desktop/README_Claude.txt'], { env, stdio: 'ignore' });
-          await new Promise((r) => setTimeout(r, 250));
-        }
+        // Launch a single lightweight Zorin-styled terminal cleanly on the right
         if (await this.hasBinary('xfce4-terminal')) {
           this.spawnSafe(
             'xfce4-terminal',
-            ['--geometry=74x22+580+60', '-e', 'bash -lc "uname -a; echo \'Claude Linux Desktop Ready!\'; exec bash"'],
+            [
+              '--geometry=76x16+490+65',
+              '-e',
+              'bash -lc "echo \'Zorin OS Lite (Render Edition) · Ready\'; uname -sr; free -h | awk \'NR<=2{print}\'; exec bash"',
+            ],
             { env, stdio: 'ignore' },
           );
         }
@@ -550,6 +1318,9 @@ class RealLinuxDesktopManager {
         };
         this.emitStatus();
 
+        // Boot PulseAudio virtual speaker + virtual microphone cleanly in background
+        void this.startPulseAudio();
+
         // Push an immediate frame so UI transitions out of loading state right away
         void this.captureScreenshotFrame(false)
           .then((frame) => {
@@ -557,7 +1328,8 @@ class RealLinuxDesktopManager {
           })
           .catch(() => {});
 
-        // Install Chromium + icons asynchronously in background so desktop shows immediately
+        // Install Chromium & Zorin theme packages asynchronously in background if missing
+        void this.ensureZorinThemeInstalled();
         void this.ensureChromiumInstalled();
 
         return this.status;
@@ -583,11 +1355,19 @@ class RealLinuxDesktopManager {
       this.ffmpegProc = null;
     }
 
+    const lowMemEnv = Boolean(
+      process.env.RENDER || process.env.RENDER_SERVICE_ID || process.env.LOW_MEMORY_DESKTOP,
+    );
+    const fps = lowMemEnv ? '8' : '10';
+    const quality = lowMemEnv ? '11' : '9';
+
     const ff = this.spawnSafe(
       'ffmpeg',
       [
         '-loglevel',
         'error',
+        '-threads',
+        '1',
         '-fflags',
         'nobuffer',
         '-f',
@@ -595,13 +1375,13 @@ class RealLinuxDesktopManager {
         '-draw_mouse',
         '1',
         '-framerate',
-        '12',
+        fps,
         '-video_size',
         `${SCREEN_W}x${SCREEN_H}`,
         '-i',
         DISPLAY,
         '-q:v',
-        '9',
+        quality,
         '-flush_packets',
         '1',
         '-f',
@@ -854,7 +1634,15 @@ class RealLinuxDesktopManager {
         }
         this.spawnSafe(
           chromeBin,
-          ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--window-size=1080,630', url],
+          [
+            '--no-sandbox',
+            '--disable-dev-shm-usage',
+            '--disable-gpu',
+            '--disable-software-rasterizer',
+            '--renderer-process-limit=2',
+            '--window-size=1080,630',
+            url,
+          ],
           { env, stdio: 'ignore', detached: true },
         ).unref();
         message = `Launched Chromium (${url})`;
@@ -884,7 +1672,7 @@ class RealLinuxDesktopManager {
       case 'editor': {
         const target = payload?.filePath
           ? this.resolveLinuxPath(payload.filePath)
-          : '/root/Desktop/README_Claude.txt';
+          : '/root/Desktop/README_Zorin.txt';
         this.spawnSafe('mousepad', [target], { env, stdio: 'ignore', detached: true }).unref();
         message = `Launched Mousepad (${target})`;
         break;
@@ -901,6 +1689,15 @@ class RealLinuxDesktopManager {
           detached: true,
         }).unref();
         message = 'Launched System Monitor (top)';
+        break;
+      case 'zorin-menu':
+      case 'start':
+        this.spawnSafe('rofi', ['-show', 'drun', '-theme', '/root/.config/rofi/zorin-menu.rasi'], {
+          env,
+          stdio: 'ignore',
+          detached: true,
+        }).unref();
+        message = 'Launched Zorin App Menu';
         break;
       case 'settings':
         this.spawnSafe('pcmanfm', ['/root/.config'], { env, stdio: 'ignore', detached: true }).unref();
@@ -1137,7 +1934,7 @@ class RealLinuxDesktopManager {
     }
     const windows = await this.listWindows();
     return {
-      os: 'Debian GNU/Linux 12 (bookworm)',
+      os: 'Zorin OS Lite (Debian 12 bookworm)',
       display: DISPLAY,
       screen: { width: SCREEN_W, height: SCREEN_H },
       activeWindow,
@@ -1185,12 +1982,24 @@ class RealLinuxDesktopManager {
   }
 
   shutdown(): void {
-    this.status = { ...this.status, running: false, fps: 0 };
+    this.status = {
+      ...this.status,
+      running: false,
+      fps: 0,
+      audioReady: false,
+      speakerStreaming: false,
+      micStreaming: false,
+    };
+    this.audioReady = false;
+    this.stopSpeakerCapture();
+    this.stopMicPlayback();
+    this.pulseProc?.kill('SIGTERM');
     this.ffmpegProc?.kill('SIGTERM');
     this.pcmanfmProc?.kill('SIGTERM');
     this.tint2Proc?.kill('SIGTERM');
     this.openboxProc?.kill('SIGTERM');
     this.xvfbProc?.kill('SIGTERM');
+    this.pulseProc = null;
     this.ffmpegProc = null;
     this.pcmanfmProc = null;
     this.tint2Proc = null;

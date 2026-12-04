@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   extractKeyboardDelta,
+  isPointInRemoteTextInput,
   KEYBOARD_SENTINEL,
   resolveKeyboardLockedPortrait,
+  shouldOpenRemoteTouchKeyboard,
 } from './remoteKeyboard.ts';
 
 test('extractKeyboardDelta detects Backspace when sentinel is deleted', () => {
@@ -70,4 +72,53 @@ test('resolveKeyboardLockedPortrait freezes portrait rotation while keyboard is 
   assert.equal(resolveKeyboardLockedPortrait(false, 360, 752, true, true), false);
   // Portrait remote stream (e.g. Android 540x960 or 1080x2400) should NOT be rotated sideways
   assert.equal(resolveKeyboardLockedPortrait(true, 360, 752, false, false, 540, 960), false);
+});
+
+test('shouldOpenRemoteTouchKeyboard opens only on touch taps inside visible text-input regions', () => {
+  // Regions ordered top-to-bottom: Chromium occludes part of Terminal below it
+  const regions = [
+    { x: 0, y: 676, width: 1280, height: 44, textInput: false }, // tint2 taskbar
+    { x: 100, y: 50, width: 550, height: 400, textInput: false }, // Chromium window on top
+    { x: 490, y: 95, width: 610, height: 274, textInput: true }, // Terminal behind Chromium on left
+  ];
+
+  // Tapping wallpaper -> false
+  assert.equal(isPointInRemoteTextInput(30, 30, regions), false);
+  // Tapping taskbar -> false
+  assert.equal(isPointInRemoteTextInput(200, 700, regions), false);
+  // Tapping Chromium where Terminal is underneath -> false (Chromium occludes it)
+  assert.equal(isPointInRemoteTextInput(550, 200, regions), false);
+  // Tapping exposed Terminal body -> true
+  assert.equal(
+    shouldOpenRemoteTouchKeyboard({
+      pointerType: 'touch',
+      touchCapable: true,
+      x: 800,
+      y: 220,
+      screenRegions: regions,
+    }),
+    true,
+  );
+  // Mouse click on a touch-capable laptop -> never opens touch keyboard
+  assert.equal(
+    shouldOpenRemoteTouchKeyboard({
+      pointerType: 'mouse',
+      touchCapable: true,
+      x: 800,
+      y: 220,
+      screenRegions: regions,
+    }),
+    false,
+  );
+  // Real Windows PC without screenRegions -> false on wallpaper/screen taps
+  assert.equal(
+    shouldOpenRemoteTouchKeyboard({
+      pointerType: 'touch',
+      touchCapable: true,
+      x: 400,
+      y: 300,
+      screenRegions: undefined,
+    }),
+    false,
+  );
 });

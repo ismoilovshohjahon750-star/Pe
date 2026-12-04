@@ -9,6 +9,7 @@ import {
 import {
   isTouchCapableEnvironment,
   resolveKeyboardLockedPortrait,
+  shouldOpenRemoteTouchKeyboard,
 } from '../utils/remoteKeyboard.ts';
 import {
   focusMobileKeyboardInput,
@@ -55,6 +56,7 @@ export function RealWin10View({
   onOpenPcModal,
 }: RealWin10ViewProps) {
   const lastWheelAt = useRef(0);
+  const lastPointerTypeRef = useRef<string>('');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mobileInputRef = useRef<HTMLInputElement | null>(null);
   const [keyboardFocused, setKeyboardFocused] = useState(false);
@@ -216,13 +218,26 @@ export function RealWin10View({
               touchAction: 'manipulation',
               transform: isPortrait ? 'rotate(90deg)' : undefined,
             }}
+            onPointerDown={(e) => {
+              lastPointerTypeRef.current = e.pointerType || '';
+            }}
             onClick={(e) => {
               const { x, y } = mapCoords(e);
               onClickAt(x, y, 'left');
-              if (isTouchCapableEnvironment()) {
+              const openKeyboard = shouldOpenRemoteTouchKeyboard({
+                pointerType: lastPointerTypeRef.current,
+                touchCapable: isTouchCapableEnvironment(),
+                x,
+                y,
+                screenRegions: frame?.screenRegions,
+              });
+              if (openKeyboard) {
                 focusMobileKeyboardInput(mobileInputRef.current);
               } else {
-                containerRef.current?.focus();
+                if (keyboardFocused) {
+                  mobileInputRef.current?.blur();
+                }
+                containerRef.current?.focus({ preventScroll: true });
               }
             }}
             onDoubleClick={(e) => {

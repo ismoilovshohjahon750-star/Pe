@@ -85,6 +85,8 @@ export default function App() {
   const lastWsFrameAtRef = useRef<number>(0);
   const executionTargetRef = useRef<ExecutionTarget>('linux');
   const jarvisSyncTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const linuxAudioHandlerRef = useRef<((chunk: { sampleRate: number; channels: number; data: string }) => void) | null>(null);
+  const linuxSpeakerEnabledRef = useRef<boolean>(false);
   executionTargetRef.current = executionTarget;
 
   const resetClientSession = useCallback(() => {
@@ -314,6 +316,9 @@ export default function App() {
           if (!active) return;
           syncLinuxFrame();
           syncRealAgentFrame();
+          if (linuxSpeakerEnabledRef.current) {
+            socket.send(JSON.stringify({ type: 'user:linux_audio_subscribe', enabled: true }));
+          }
         };
 
         socket.onmessage = (event) => {
@@ -325,6 +330,12 @@ export default function App() {
                 setLinuxFrame((prev) => pickNewerFrame(prev, msg.frame as RealAgentFrame));
                 lastWsFrameAtRef.current = Date.now();
               }
+            } else if (msg.type === 'linux_audio' && typeof msg.data === 'string') {
+              linuxAudioHandlerRef.current?.({
+                sampleRate: Number(msg.sampleRate || 24000),
+                channels: Number(msg.channels || 1),
+                data: msg.data,
+              });
             } else if (msg.type === 'real_agent_frame' || msg.type === 'real:frame') {
               if (msg.frame) {
                 setRealAgentFrame((prev) => pickNewerFrame(prev, msg.frame as RealAgentFrame));
@@ -646,6 +657,19 @@ export default function App() {
             onScrollAt={(x, y, deltaY) => sendWs({ type: 'user:linux_scroll', x, y, deltaY })}
             onTypeText={(text, enter) => sendWs({ type: 'user:linux_type', text, enter })}
             onPressKey={(key) => sendWs({ type: 'user:linux_key', key })}
+            registerAudioHandler={(fn) => {
+              linuxAudioHandlerRef.current = fn;
+            }}
+            onSpeakerToggle={(enabled) => {
+              linuxSpeakerEnabledRef.current = enabled;
+              sendWs({ type: 'user:linux_audio_subscribe', enabled });
+            }}
+            onMicStateChange={(enabled) => {
+              sendWs({ type: 'user:linux_mic_state', enabled });
+            }}
+            onMicAudio={(data) => {
+              sendWs({ type: 'user:linux_mic_audio', sampleRate: 16000, data });
+            }}
             onRetry={() => {
               setLinuxStatus((prev) => ({ ...prev, error: null }));
               void authFetch('/api/linux/restart', { method: 'POST' })
