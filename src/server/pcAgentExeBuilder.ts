@@ -70,6 +70,7 @@ namespace JarvisPcAgent
         public const int TokenSessionId = 12;
         public const uint CREATE_NO_WINDOW = 0x08000000;
         public const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
+        public const int STARTF_USESHOWWINDOW = 0x00000001;
         public const int SW_HIDE = 0;
         public const int SW_SHOWNORMAL = 1;
         public const int SW_MAXIMIZE = 3;

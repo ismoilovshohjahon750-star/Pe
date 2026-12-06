@@ -25,7 +25,15 @@ test('buildCSharpPcAgentSource produces C# 5 compatible service+session agent wi
   assert.ok(cs.includes('window_list'));
   assert.ok(cs.includes('window_control'));
   assert.ok(cs.includes('desktop_drag'));
+  assert.ok(cs.includes('STARTF_USESHOWWINDOW'));
   assert.ok(cs.includes('while (true)'));
+  // Every NativeWin32.<member> reference must be declared inside NativeWin32
+  const nativeStart = cs.indexOf('internal static class NativeWin32');
+  const nativeEnd = cs.indexOf('internal static class DesktopHelper');
+  const nativeBody = cs.slice(nativeStart, nativeEnd);
+  const refs = Array.from(new Set([...cs.matchAll(/NativeWin32\.([A-Za-z0-9_]+)/g)].map((m) => m[1])));
+  const missingRefs = refs.filter((r) => !new RegExp(`\\b${r}\\b`).test(nativeBody));
+  assert.deepEqual(missingRefs, []);
   // Ensure no C# 6+ syntax that would fail on .NET 4.x csc.exe
   assert.equal(/\$\"/.test(cs), false);
   assert.equal(/\?\./.test(cs), false);
