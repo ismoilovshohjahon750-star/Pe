@@ -20,6 +20,11 @@ test('buildCSharpPcAgentSource produces C# 5 compatible service+session agent wi
   assert.ok(cs.includes('WTSGetActiveConsoleSessionId'));
   assert.ok(cs.includes('JarvisPcAgentShutdownEvent'));
   assert.ok(cs.includes('agent_disconnect'));
+  assert.ok(cs.includes('LaunchInActiveUserSession'));
+  assert.ok(cs.includes('KEYEVENTF_UNICODE'));
+  assert.ok(cs.includes('window_list'));
+  assert.ok(cs.includes('window_control'));
+  assert.ok(cs.includes('desktop_drag'));
   assert.ok(cs.includes('while (true)'));
   // Ensure no C# 6+ syntax that would fail on .NET 4.x csc.exe
   assert.equal(/\$\"/.test(cs), false);
@@ -37,12 +42,17 @@ test('buildExeBuilderBatchScript builds with System.ServiceProcess and installs 
   assert.ok(bat.includes('%ProgramData%'));
 });
 
-test('buildPythonPcAgent includes Win+L lock, keepalive, locked flag, disconnect, and fast 1s auto-reconnect loop', () => {
+test('buildPythonPcAgent includes Win+L lock, keepalive, DPI awareness, Unicode typing, window tools, and fast 1s auto-reconnect loop', () => {
   const py = buildPythonPcAgent('wss://example.com/agent-ws', 'abc');
   assert.ok(py.includes('wss://example.com/agent-ws?token=abc'));
   assert.ok(py.includes('render_locked_frame'));
   assert.ok(py.includes('PC QULFLANGAN (Win+L)'));
   assert.ok(py.includes('SetThreadExecutionState'));
+  assert.ok(py.includes('SetProcessDpiAwareness'));
+  assert.ok(py.includes('_win32_unicode_type'));
+  assert.ok(py.includes('window_list'));
+  assert.ok(py.includes('window_control'));
+  assert.ok(py.includes('desktop_drag'));
   assert.ok(py.includes('LockWorkStation'));
   assert.ok(py.includes('agent_disconnect'));
   assert.ok(py.includes('ShutdownRequested'));

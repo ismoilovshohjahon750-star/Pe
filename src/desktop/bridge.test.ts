@@ -53,6 +53,10 @@ test('isWinLockShortcut matches Meta+L and Ctrl+Alt+L without false positives', 
 test('resolveMcpExecutionMode routes tools to linux, real-win10, or sandbox accurately', () => {
   assert.equal(resolveMcpExecutionMode('real-win10', false, true, 'desktop_screenshot'), 'sandbox');
   assert.equal(resolveMcpExecutionMode('real-win10', true, true, 'desktop_screenshot'), 'real-win10');
+  assert.equal(resolveMcpExecutionMode('real-win10', true, false, 'desktop_drag'), 'real-win10');
+  assert.equal(resolveMcpExecutionMode('real-win10', true, false, 'window_list'), 'real-win10');
+  assert.equal(resolveMcpExecutionMode('real-win10', true, false, 'window_control'), 'real-win10');
+  assert.equal(resolveMcpExecutionMode('real-win10', true, false, 'browser_navigate'), 'real-win10');
   assert.equal(resolveMcpExecutionMode('linux', false, true, 'desktop_screenshot'), 'linux');
   assert.equal(resolveMcpExecutionMode('linux', false, true, 'open_app'), 'linux');
   assert.equal(resolveMcpExecutionMode('linux', false, true, 'window_control'), 'linux');

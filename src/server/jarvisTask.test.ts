@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createInitialRealAgentStatus } from '../desktop/bridge.ts';
 import type { JarvisTaskStreamEvent } from '../desktop/taskTypes.ts';
-import { createTaskManager, shouldRequireClarification } from './jarvisTask.ts';
+import { classifyTaskDomain, createTaskManager, shouldRequireClarification } from './jarvisTask.ts';
 
-test('shouldRequireClarification identifies vague website prompts vs detailed specifications', () => {
+test('shouldRequireClarification identifies vague website prompts vs detailed specifications and platform workflows', () => {
   assert.equal(shouldRequireClarification('men web site qil'), true);
   assert.equal(shouldRequireClarification('sayt yasab ber'), true);
   assert.equal(
@@ -12,6 +12,28 @@ test('shouldRequireClarification identifies vague website prompts vs detailed sp
       'Lazzat Restoran uchun to‘q rang (dark theme) landing sayt yarat, menyu bo‘limi, narxlar, buyurtma formasi va Node.js API port 3255 da ishlasin',
     ),
     false,
+  );
+  assert.equal(
+    shouldRequireClarification(
+      'aistudio.google.com saytida 4 haydagan bilan reelsflow nomli to‘liq SaaS ilova qil',
+    ),
+    false,
+  );
+  assert.equal(
+    shouldRequireClarification('Desktopdagi barcha skrinshot fayllarni Screenshots papkasiga ko‘chir'),
+    false,
+  );
+});
+
+test('classifyTaskDomain distinguishes external web automation, local builds, and desktop operations', () => {
+  assert.equal(
+    classifyTaskDomain('aistudio.google.com saytida reelsflow nomli SaaS ilova yarat'),
+    'web_automation',
+  );
+  assert.equal(classifyTaskDomain('Kafe uchun Node.js veb sayt yasab ber'), 'build_local');
+  assert.equal(
+    classifyTaskDomain('Desktopdagi barcha PDF fayllarni Hujjatlar papkasiga tartibla'),
+    'desktop_ops',
   );
 });
 
@@ -228,4 +250,99 @@ test('Autonomous task does not stop when 503 UNAVAILABLE occurs during execution
   assert.equal(result.phase, 'awaiting_approval');
   assert.equal(result.latestScreenshot?.data, 'SHOT_AFTER_503_RECOVERY');
   assert.ok(result.timeline.some((t) => t.text.includes('503')));
+});
+
+test('Universal Task Mode drives external web automation (aistudio.google.com SaaS) across multiple autonomous refinement rounds on Real PC', async () => {
+  let roundCount = 0;
+  let evalCount = 0;
+  let capturedSystemPrompt = '';
+
+  const manager = createTaskManager({
+    hasKeys: () => true,
+    getScreenEnv: () => ({
+      target: 'real-win10',
+      realStatus: {
+        ...createInitialRealAgentStatus(),
+        connected: true,
+        hostname: 'USER-PC',
+        username: 'Shohjahon',
+        screenWidth: 1920,
+        screenHeight: 1080,
+      },
+      activeFrame: null,
+      screenW: 1920,
+      screenH: 1080,
+      screenInfo: 'Real Windows 10 Pro PC (USER-PC)',
+    }),
+    generateJson: async ({ systemInstruction }) => {
+      if (systemInstruction.includes('aniqlashtiruvchi savollar')) {
+        return {
+          needsClarification: false,
+          summary: 'Topshiriq aniq.',
+          questions: [],
+          planTitles: [
+            'AI Studio platformasini ochish',
+            'ReelsFlow SaaS talablarini kiritish',
+            'Yaratilishini kutish va tekshirish',
+            'SaaS darajasiga olib chiqish',
+          ],
+        } as never;
+      }
+      evalCount += 1;
+      if (evalCount === 1) {
+        return {
+          passed: false,
+          summary: 'AI Studio hali MVP holatida, auth va billing yo‘q.',
+          visualChecks: ['aistudio.google.com ochilgan'],
+          issuesFound: ['ReelsFlow ga foydalanuvchi kabineti, DB va SaaS tariflar qo‘shing'],
+        } as never;
+      }
+      return {
+        passed: true,
+        summary: 'ReelsFlow to‘liq SaaS ilovasi AI Studio previewda ishlamoqda.',
+        visualChecks: ['Dashboard va loyiha preview tayyor'],
+        issuesFound: [],
+      } as never;
+    },
+    runAgentRound: async ({ systemInstruction, onToolExecuted }) => {
+      roundCount += 1;
+      capturedSystemPrompt = systemInstruction;
+      onToolExecuted?.({
+        name: 'browser_navigate',
+        args: { url: 'https://aistudio.google.com' },
+        result: {
+          responsePayload: { ok: true, output: 'Opened browser' },
+          images: [],
+        },
+      });
+      onToolExecuted?.({
+        name: 'desktop_type',
+        args: { text: 'Build ReelsFlow full SaaS platform', enter: true },
+        result: {
+          responsePayload: { ok: true, output: 'Typed' },
+          images: [{ data: `REELSFLOW_SHOT_R${roundCount}`, mimeType: 'image/jpeg' }],
+        },
+      });
+      return {
+        reply: `ReelsFlow SaaS raund #${roundCount} bajarildi.`,
+        executedTools: ['browser_navigate', 'desktop_type'],
+      };
+    },
+    execTool: async () => ({
+      responsePayload: { ok: true, output: 'ok' },
+      images: [{ data: 'FALLBACK_SHOT', mimeType: 'image/jpeg' }],
+    }),
+  });
+
+  const state = await manager.startTask(
+    'aistudio.google.com saytida Gemini 4 bilan reelsflow nomli video SaaS ilova yaratib to‘liq darajagacha olib chiq',
+  );
+
+  assert.equal(roundCount, 2);
+  assert.equal(state.phase, 'awaiting_approval');
+  assert.equal(state.filesChanged.length, 0);
+  assert.equal(state.previewUrl, 'https://aistudio.google.com');
+  assert.equal(state.latestScreenshot?.data, 'REELSFLOW_SHOT_R2');
+  assert.ok(capturedSystemPrompt.includes('TASHQI PLATFORMADA'));
+  assert.ok(capturedSystemPrompt.includes('browser_navigate'));
 });

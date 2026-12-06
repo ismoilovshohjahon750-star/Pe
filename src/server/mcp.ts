@@ -575,8 +575,19 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
         desktopStore.logActivity('mcp', name, 'real-win10', msg, 'ok', Date.now() - started);
         return { content: [{ type: 'text', text: msg }] };
       }
+
+      const cleanArgs = { ...args };
+      delete cleanArgs.device;
+      const beforeTs = realWin10Bridge.getLatestFrame()?.timestamp ?? 0;
+
       if (name === 'desktop_screenshot') {
-        const frame = realWin10Bridge.getLatestFrame();
+        let agentMeta: unknown = null;
+        try {
+          agentMeta = await realWin10Bridge.executeOnAgent('desktop_screenshot', cleanArgs);
+        } catch {
+          // fallback to cached metadata if transient
+        }
+        const frame = await realWin10Bridge.waitForFreshFrame(beforeTs, 450);
         const status = realWin10Bridge.getStatus();
         if (frame?.data) {
           const summary = `Captured real device frame (${frame.width}x${frame.height})`;
@@ -590,21 +601,20 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
                   target: 'real-win10',
                   hostname: status.hostname,
                   osVersion: status.osVersion,
-                  screen: { width: frame.width, height: frame.height },
+                  screen: { width: status.screenWidth || frame.width, height: status.screenHeight || frame.height },
+                  frameSize: { width: frame.width, height: frame.height },
                   cursor: { x: frame.cursorX, y: frame.cursorY },
                   locked: status.locked,
+                  desktopName: status.desktopName,
+                  agentMeta,
                 }),
               },
             ],
           };
         }
       }
-      const cleanArgs = { ...args };
-      delete cleanArgs.device;
-      const agentOut = await realWin10Bridge.executeOnAgent(
-        name,
-        cleanArgs,
-      );
+
+      const agentOut = await realWin10Bridge.executeOnAgent(name, cleanArgs);
       const allFailed =
         Array.isArray(agentOut) &&
         agentOut.length > 0 &&
@@ -612,6 +622,28 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
           (item) => typeof item === 'object' && item !== null && (item as { ok?: unknown }).ok === false,
         );
       const textOut = typeof agentOut === 'string' ? agentOut : JSON.stringify(agentOut, null, 2);
+
+      const visualActions = new Set([
+        'desktop_click',
+        'desktop_drag',
+        'desktop_scroll',
+        'desktop_type',
+        'desktop_key',
+        'browser_navigate',
+        'open_app',
+        'window_control',
+        'unlock_pc',
+      ]);
+      const content: Array<Record<string, unknown>> = [];
+      if (!allFailed && visualActions.has(name)) {
+        const settleWaitMs = name === 'browser_navigate' || name === 'open_app' ? 1100 : 450;
+        const freshFrame = await realWin10Bridge.waitForFreshFrame(beforeTs, settleWaitMs);
+        if (freshFrame?.data) {
+          content.push({ type: 'image', data: freshFrame.data, mimeType: freshFrame.mimeType });
+        }
+      }
+      content.push({ type: 'text', text: textOut });
+
       desktopStore.logActivity(
         'mcp',
         name,
@@ -622,7 +654,7 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
       );
       return {
         ...(allFailed ? { isError: true } : {}),
-        content: [{ type: 'text', text: textOut }],
+        content,
       };
     }
 

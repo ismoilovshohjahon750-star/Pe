@@ -162,6 +162,7 @@ class RealWin10Bridge {
             this.emitStatus();
           }
           for (const fn of this.frameListeners) fn(frame);
+          this.notifyFrameWaiters();
         } else if (msg.type === 'agent:result') {
           const requestId = String(msg.requestId || '');
           const waiter = this.pending.get(requestId);
@@ -190,6 +191,7 @@ class RealWin10Bridge {
         }
         this.status = createReconnectingAgentStatus(this.status);
         this.emitStatus();
+        this.notifyFrameWaiters();
         this.clearGraceTimer();
         this.disconnectGraceTimer = setTimeout(() => {
           this.disconnectGraceTimer = null;
@@ -198,6 +200,7 @@ class RealWin10Bridge {
             this.status = createInitialRealAgentStatus();
             this.emitStatus();
             this.setExecutionTarget('linux');
+            this.notifyFrameWaiters();
           }
         }, REAL_AGENT_RECONNECT_GRACE_MS);
         this.disconnectGraceTimer.unref?.();
@@ -279,12 +282,51 @@ class RealWin10Bridge {
     this.status = createInitialRealAgentStatus();
     this.emitStatus();
     this.setExecutionTarget('linux');
+    this.notifyFrameWaiters();
 
     return {
       disconnected: true,
       hadAgent,
       requireBatRestart: true,
     };
+  }
+
+  private frameWaiters = new Set<() => void>();
+
+  waitForFreshFrame(afterTimestamp: number, timeoutMs = 700): Promise<RealAgentFrame | null> {
+    if (this.latestFrame && this.latestFrame.timestamp > afterTimestamp) {
+      return Promise.resolve(this.latestFrame);
+    }
+    if (!this.status.connected || this.status.reconnecting) {
+      return Promise.resolve(this.latestFrame);
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        this.frameWaiters.delete(check);
+        clearTimeout(timer);
+        resolve(this.latestFrame);
+      };
+      const check = () => {
+        if (
+          !this.status.connected ||
+          this.status.reconnecting ||
+          (this.latestFrame && this.latestFrame.timestamp > afterTimestamp)
+        ) {
+          finish();
+        }
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      this.frameWaiters.add(check);
+    });
+  }
+
+  private notifyFrameWaiters() {
+    for (const check of Array.from(this.frameWaiters)) {
+      check();
+    }
   }
 
   async executeOnAgent(tool: string, args: Record<string, unknown>): Promise<unknown> {
@@ -294,12 +336,17 @@ class RealWin10Bridge {
       }
       throw new Error('Real Windows 10 Pro agent is not connected');
     }
+    const isShellTool = tool === 'run_powershell' || tool === 'run_bash';
+    const requestedTimeout = Number(args.timeoutMs || 0);
+    const timeoutMs = isShellTool
+      ? Math.max(30000, Math.min(125000, requestedTimeout > 0 ? requestedTimeout + 5000 : 90000))
+      : 25000;
     const requestId = `cmd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(requestId);
         reject(new Error(`Timeout waiting for real Windows 10 agent on ${tool}`));
-      }, 15000);
+      }, timeoutMs);
       this.pending.set(requestId, { resolve, reject, timer });
       this.agentSocket!.send(
         JSON.stringify({

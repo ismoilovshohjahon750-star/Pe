@@ -70,8 +70,21 @@ namespace JarvisPcAgent
         public const int TokenSessionId = 12;
         public const uint CREATE_NO_WINDOW = 0x08000000;
         public const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
-        public const int STARTF_USESHOWWINDOW = 0x00000001;
-        public const short SW_HIDE = 0;
+        public const int SW_HIDE = 0;
+        public const int SW_SHOWNORMAL = 1;
+        public const int SW_MAXIMIZE = 3;
+        public const int SW_MINIMIZE = 6;
+        public const int SW_RESTORE = 9;
+        public const uint WM_CLOSE = 0x0010;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         public struct POINT
@@ -156,11 +169,16 @@ namespace JarvisPcAgent
             public int dwThreadId;
         }
 
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
         [DllImport("user32.dll")]
         public static extern bool SetProcessDPIAware();
 
         [DllImport("kernel32.dll")]
         public static extern uint SetThreadExecutionState(uint esFlags);
+
+        [DllImport("kernel32.dll")]
+        public static extern uint GetCurrentThreadId();
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
@@ -222,11 +240,59 @@ namespace JarvisPcAgent
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool LockWorkStation();
 
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetWindowTextLength(IntPtr hWnd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        public static extern bool MoveWindow(IntPtr hWnd, int X, int Y, int nWidth, int nHeight, bool bRepaint);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool BringWindowToTop(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+        [DllImport("user32.dll")]
+        public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
         [DllImport("kernel32.dll")]
         public static extern uint WTSGetActiveConsoleSessionId();
 
         [DllImport("wtsapi32.dll", SetLastError = true)]
         public static extern bool WTSQueryUserToken(uint SessionId, out IntPtr phToken);
+
+        [DllImport("userenv.dll", SetLastError = true)]
+        public static extern bool CreateEnvironmentBlock(out IntPtr lpEnvironment, IntPtr hToken, bool bInherit);
+
+        [DllImport("userenv.dll", SetLastError = true)]
+        public static extern bool DestroyEnvironmentBlock(IntPtr lpEnvironment);
+
+        [DllImport("userenv.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern bool GetUserProfileDirectory(IntPtr hToken, StringBuilder lpProfileDir, ref int lpcchSize);
 
         [DllImport("advapi32.dll", SetLastError = true)]
         public static extern bool ImpersonateLoggedOnUser(IntPtr hToken);
@@ -371,6 +437,129 @@ namespace JarvisPcAgent
             }
             return "LockWorkStation requested";
         }
+
+        public static string GetActiveUserProfileDir()
+        {
+            uint sid = NativeWin32.WTSGetActiveConsoleSessionId();
+            IntPtr userToken = IntPtr.Zero;
+            if (sid != 0xFFFFFFFF && NativeWin32.WTSQueryUserToken(sid, out userToken))
+            {
+                try
+                {
+                    int len = 512;
+                    StringBuilder sb = new StringBuilder(len);
+                    if (NativeWin32.GetUserProfileDirectory(userToken, sb, ref len))
+                    {
+                        string dir = sb.ToString();
+                        if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir)) return dir;
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    NativeWin32.CloseHandle(userToken);
+                }
+            }
+            return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        }
+
+        public static string GetActiveUserDesktopDir()
+        {
+            string profile = GetActiveUserProfileDir();
+            if (!string.IsNullOrEmpty(profile))
+            {
+                string desktop = Path.Combine(profile, "Desktop");
+                if (Directory.Exists(desktop)) return desktop;
+                return profile;
+            }
+            return Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+        }
+
+        public static string GetActiveUserDisplayName()
+        {
+            uint sid = NativeWin32.WTSGetActiveConsoleSessionId();
+            IntPtr userToken = IntPtr.Zero;
+            if (sid != 0xFFFFFFFF && NativeWin32.WTSQueryUserToken(sid, out userToken))
+            {
+                try
+                {
+                    using (System.Security.Principal.WindowsIdentity id = new System.Security.Principal.WindowsIdentity(userToken))
+                    {
+                        if (!string.IsNullOrEmpty(id.Name)) return id.Name;
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    NativeWin32.CloseHandle(userToken);
+                }
+            }
+            return Environment.UserName;
+        }
+
+        public static bool LaunchInActiveUserSession(string commandLine, string workDir, bool hideWindow)
+        {
+            uint sid = NativeWin32.WTSGetActiveConsoleSessionId();
+            IntPtr userToken = IntPtr.Zero;
+            IntPtr dupToken = IntPtr.Zero;
+            IntPtr envBlock = IntPtr.Zero;
+            if (sid != 0xFFFFFFFF && NativeWin32.WTSQueryUserToken(sid, out userToken))
+            {
+                try
+                {
+                    if (!NativeWin32.DuplicateTokenEx(
+                        userToken,
+                        NativeWin32.MAXIMUM_ALLOWED,
+                        IntPtr.Zero,
+                        NativeWin32.SecurityImpersonation,
+                        NativeWin32.TokenPrimary,
+                        out dupToken))
+                    {
+                        dupToken = userToken;
+                    }
+                    NativeWin32.CreateEnvironmentBlock(out envBlock, dupToken, false);
+                    NativeWin32.STARTUPINFO si = new NativeWin32.STARTUPINFO();
+                    si.cb = Marshal.SizeOf(typeof(NativeWin32.STARTUPINFO));
+                    si.lpDesktop = "winsta0\\\\default";
+                    si.dwFlags = NativeWin32.STARTF_USESHOWWINDOW;
+                    si.wShowWindow = hideWindow ? (short)NativeWin32.SW_HIDE : (short)NativeWin32.SW_SHOWNORMAL;
+                    uint flags = NativeWin32.CREATE_UNICODE_ENVIRONMENT | (hideWindow ? NativeWin32.CREATE_NO_WINDOW : 0);
+                    NativeWin32.PROCESS_INFORMATION pi;
+                    string cwd = (!string.IsNullOrEmpty(workDir) && Directory.Exists(workDir)) ? workDir : GetActiveUserProfileDir();
+                    if (NativeWin32.CreateProcessAsUser(
+                        dupToken,
+                        null,
+                        commandLine,
+                        IntPtr.Zero,
+                        IntPtr.Zero,
+                        false,
+                        flags,
+                        envBlock,
+                        cwd,
+                        ref si,
+                        out pi))
+                    {
+                        if (pi.hThread != IntPtr.Zero) NativeWin32.CloseHandle(pi.hThread);
+                        if (pi.hProcess != IntPtr.Zero) NativeWin32.CloseHandle(pi.hProcess);
+                        return true;
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    if (envBlock != IntPtr.Zero) NativeWin32.DestroyEnvironmentBlock(envBlock);
+                    if (dupToken != IntPtr.Zero && dupToken != userToken) NativeWin32.CloseHandle(dupToken);
+                    NativeWin32.CloseHandle(userToken);
+                }
+            }
+            return false;
+        }
     }
 
     internal sealed class InputWorker
@@ -481,8 +670,13 @@ namespace JarvisPcAgent
 
         public static void TypeText(string text, bool enter)
         {
+            string deskName = "Default";
+            DesktopHelper.SwitchThreadToInputDesktop(out deskName);
+            bool onLockScreen = DesktopHelper.IsLockDesktopName(deskName);
+
             if (!string.IsNullOrEmpty(text))
             {
+                int delayMs = text.Length > 36 ? 2 : 7;
                 for (int i = 0; i < text.Length; i++)
                 {
                     char ch = text[i];
@@ -490,35 +684,47 @@ namespace JarvisPcAgent
                     if (ch == '\\n')
                     {
                         SendSingleVk(0x0D, false);
-                        Thread.Sleep(8);
+                        Thread.Sleep(delayMs);
+                        continue;
+                    }
+                    if (ch == '\\t')
+                    {
+                        SendSingleVk(0x09, false);
+                        Thread.Sleep(delayMs);
                         continue;
                     }
 
-                    short vkScan = NativeWin32.VkKeyScan(ch);
-                    int shiftState = (vkScan >> 8) & 0xFF;
-                    if (vkScan != -1 && (shiftState == 0 || shiftState == 1))
+                    bool sentWithVk = false;
+                    if (onLockScreen && ch >= ' ' && ch <= '~')
                     {
-                        ushort vk = (ushort)(vkScan & 0xFF);
-                        ushort scan = (ushort)NativeWin32.MapVirtualKey(vk, 0);
-                        if (shiftState == 1)
+                        short vkScan = NativeWin32.VkKeyScan(ch);
+                        int shiftState = (vkScan >> 8) & 0xFF;
+                        if (vkScan != -1 && (shiftState == 0 || shiftState == 1))
                         {
-                            ushort shiftScan = (ushort)NativeWin32.MapVirtualKey(0x10, 0);
-                            NativeWin32.INPUT[] inputs = new NativeWin32.INPUT[4];
-                            inputs[0] = MakeKeyInput(0x10, shiftScan, 0);
-                            inputs[1] = MakeKeyInput(vk, scan, 0);
-                            inputs[2] = MakeKeyInput(vk, scan, NativeWin32.KEYEVENTF_KEYUP);
-                            inputs[3] = MakeKeyInput(0x10, shiftScan, NativeWin32.KEYEVENTF_KEYUP);
-                            NativeWin32.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(NativeWin32.INPUT)));
-                        }
-                        else
-                        {
-                            NativeWin32.INPUT[] inputs = new NativeWin32.INPUT[2];
-                            inputs[0] = MakeKeyInput(vk, scan, 0);
-                            inputs[1] = MakeKeyInput(vk, scan, NativeWin32.KEYEVENTF_KEYUP);
-                            NativeWin32.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(NativeWin32.INPUT)));
+                            ushort vk = (ushort)(vkScan & 0xFF);
+                            ushort scan = (ushort)NativeWin32.MapVirtualKey(vk, 0);
+                            if (shiftState == 1)
+                            {
+                                ushort shiftScan = (ushort)NativeWin32.MapVirtualKey(0x10, 0);
+                                NativeWin32.INPUT[] inputs = new NativeWin32.INPUT[4];
+                                inputs[0] = MakeKeyInput(0x10, shiftScan, 0);
+                                inputs[1] = MakeKeyInput(vk, scan, 0);
+                                inputs[2] = MakeKeyInput(vk, scan, NativeWin32.KEYEVENTF_KEYUP);
+                                inputs[3] = MakeKeyInput(0x10, shiftScan, NativeWin32.KEYEVENTF_KEYUP);
+                                NativeWin32.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(NativeWin32.INPUT)));
+                            }
+                            else
+                            {
+                                NativeWin32.INPUT[] inputs = new NativeWin32.INPUT[2];
+                                inputs[0] = MakeKeyInput(vk, scan, 0);
+                                inputs[1] = MakeKeyInput(vk, scan, NativeWin32.KEYEVENTF_KEYUP);
+                                NativeWin32.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(NativeWin32.INPUT)));
+                            }
+                            sentWithVk = true;
                         }
                     }
-                    else
+
+                    if (!sentWithVk)
                     {
                         NativeWin32.INPUT[] inputs = new NativeWin32.INPUT[2];
                         inputs[0] = MakeKeyInput(0, (ushort)ch, NativeWin32.KEYEVENTF_UNICODE);
@@ -526,7 +732,7 @@ namespace JarvisPcAgent
                         NativeWin32.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(NativeWin32.INPUT)));
                     }
 
-                    Thread.Sleep(8);
+                    Thread.Sleep(delayMs);
                 }
             }
 
@@ -537,41 +743,115 @@ namespace JarvisPcAgent
             }
         }
 
+        private static bool TryResolveKey(string token, out ushort vk, out bool extended)
+        {
+            vk = 0;
+            extended = false;
+            string t = (token == null) ? "" : token.Trim().ToLowerInvariant();
+            if (t.Length == 0) return false;
+
+            if (t == "ctrl" || t == "control" || t == "lctrl") { vk = 0x11; return true; }
+            if (t == "shift" || t == "lshift") { vk = 0x10; return true; }
+            if (t == "alt" || t == "lalt" || t == "menu") { vk = 0x12; return true; }
+            if (t == "win" || t == "lwin" || t == "super" || t == "super_l" || t == "meta" || t == "windows") { vk = 0x5B; extended = true; return true; }
+            if (t == "enter" || t == "return") { vk = 0x0D; return true; }
+            if (t == "space" || t == " ") { vk = 0x20; return true; }
+            if (t == "tab") { vk = 0x09; return true; }
+            if (t == "escape" || t == "esc") { vk = 0x1B; return true; }
+            if (t == "backspace" || t == "back") { vk = 0x08; return true; }
+            if (t == "delete" || t == "del") { vk = 0x2E; extended = true; return true; }
+            if (t == "insert" || t == "ins") { vk = 0x2D; extended = true; return true; }
+            if (t == "home") { vk = 0x24; extended = true; return true; }
+            if (t == "end") { vk = 0x23; extended = true; return true; }
+            if (t == "pageup" || t == "prior" || t == "pgup") { vk = 0x21; extended = true; return true; }
+            if (t == "pagedown" || t == "next" || t == "pgdn") { vk = 0x22; extended = true; return true; }
+            if (t == "arrowleft" || t == "left") { vk = 0x25; extended = true; return true; }
+            if (t == "arrowup" || t == "up") { vk = 0x26; extended = true; return true; }
+            if (t == "arrowright" || t == "right") { vk = 0x27; extended = true; return true; }
+            if (t == "arrowdown" || t == "down") { vk = 0x28; extended = true; return true; }
+
+            if (t.StartsWith("f") && t.Length <= 3)
+            {
+                int fn;
+                if (int.TryParse(t.Substring(1), out fn) && fn >= 1 && fn <= 12)
+                {
+                    vk = (ushort)(0x6F + fn);
+                    return true;
+                }
+            }
+
+            if (t.Length == 1)
+            {
+                char ch = t[0];
+                if (ch >= 'a' && ch <= 'z') { vk = (ushort)('A' + (ch - 'a')); return true; }
+                if (ch >= '0' && ch <= '9') { vk = (ushort)ch; return true; }
+                short scan = NativeWin32.VkKeyScan(ch);
+                if (scan != -1) { vk = (ushort)(scan & 0xFF); return true; }
+            }
+            return false;
+        }
+
         public static string SendKeyName(string key)
         {
-            string k = string.IsNullOrEmpty(key) ? "Enter" : key;
+            string k = string.IsNullOrEmpty(key) ? "Enter" : key.Trim();
             if (k.Equals("Win+L", StringComparison.OrdinalIgnoreCase))
             {
                 return DesktopHelper.LockWorkStationAsActiveUser();
             }
-            if (k == "Enter" || k == "Return") { SendSingleVk(0x0D, false); return "Sent key " + k; }
-            if (k == "Space" || k == " ") { SendSingleVk(0x20, false); return "Sent key " + k; }
-            if (k == "Tab") { SendSingleVk(0x09, false); return "Sent key " + k; }
-            if (k == "Escape") { SendSingleVk(0x1B, false); return "Sent key " + k; }
-            if (k == "Backspace") { SendSingleVk(0x08, false); return "Sent key " + k; }
-            if (k == "Delete") { SendSingleVk(0x2E, true); return "Sent key " + k; }
-            if (k == "Home") { SendSingleVk(0x24, true); return "Sent key " + k; }
-            if (k == "End") { SendSingleVk(0x23, true); return "Sent key " + k; }
-            if (k == "PageUp") { SendSingleVk(0x21, true); return "Sent key " + k; }
-            if (k == "PageDown") { SendSingleVk(0x22, true); return "Sent key " + k; }
-            if (k == "ArrowLeft") { SendSingleVk(0x25, true); return "Sent key " + k; }
-            if (k == "ArrowUp") { SendSingleVk(0x26, true); return "Sent key " + k; }
-            if (k == "ArrowRight") { SendSingleVk(0x27, true); return "Sent key " + k; }
-            if (k == "ArrowDown") { SendSingleVk(0x28, true); return "Sent key " + k; }
-            if (k == "Win") { SendSingleVk(0x5B, true); return "Sent key " + k; }
-            if (k.Equals("Ctrl+S", StringComparison.OrdinalIgnoreCase)) { SendKeyCombo(0x11, 0x53); return "Sent key " + k; }
-            if (k.Equals("Ctrl+C", StringComparison.OrdinalIgnoreCase)) { SendKeyCombo(0x11, 0x43); return "Sent key " + k; }
-            if (k.Equals("Ctrl+V", StringComparison.OrdinalIgnoreCase)) { SendKeyCombo(0x11, 0x56); return "Sent key " + k; }
-            if (k.Equals("Ctrl+A", StringComparison.OrdinalIgnoreCase)) { SendKeyCombo(0x11, 0x41); return "Sent key " + k; }
-            if (k.Equals("Alt+F4", StringComparison.OrdinalIgnoreCase)) { SendKeyCombo(0x12, 0x73); return "Sent key " + k; }
+
+            string[] parts = k.Split(new char[] { '+' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length > 1)
+            {
+                List<ushort> modVks = new List<ushort>();
+                List<bool> modExt = new List<bool>();
+                for (int i = 0; i < parts.Length - 1; i++)
+                {
+                    ushort mVk;
+                    bool mEx;
+                    if (TryResolveKey(parts[i], out mVk, out mEx))
+                    {
+                        modVks.Add(mVk);
+                        modExt.Add(mEx);
+                    }
+                }
+                ushort mainVk;
+                bool mainExt;
+                if (TryResolveKey(parts[parts.Length - 1], out mainVk, out mainExt) && modVks.Count > 0)
+                {
+                    List<NativeWin32.INPUT> seq = new List<NativeWin32.INPUT>();
+                    for (int i = 0; i < modVks.Count; i++)
+                    {
+                        ushort ms = (ushort)NativeWin32.MapVirtualKey(modVks[i], 0);
+                        seq.Add(MakeKeyInput(modVks[i], ms, modExt[i] ? NativeWin32.KEYEVENTF_EXTENDEDKEY : 0));
+                    }
+                    ushort mainScan = (ushort)NativeWin32.MapVirtualKey(mainVk, 0);
+                    seq.Add(MakeKeyInput(mainVk, mainScan, mainExt ? NativeWin32.KEYEVENTF_EXTENDEDKEY : 0));
+                    seq.Add(MakeKeyInput(mainVk, mainScan, NativeWin32.KEYEVENTF_KEYUP | (mainExt ? NativeWin32.KEYEVENTF_EXTENDEDKEY : 0)));
+                    for (int i = modVks.Count - 1; i >= 0; i--)
+                    {
+                        ushort ms = (ushort)NativeWin32.MapVirtualKey(modVks[i], 0);
+                        seq.Add(MakeKeyInput(modVks[i], ms, NativeWin32.KEYEVENTF_KEYUP | (modExt[i] ? NativeWin32.KEYEVENTF_EXTENDEDKEY : 0)));
+                    }
+                    NativeWin32.INPUT[] arr = seq.ToArray();
+                    NativeWin32.SendInput((uint)arr.Length, arr, Marshal.SizeOf(typeof(NativeWin32.INPUT)));
+                    return "Sent key combo " + k;
+                }
+            }
+
+            ushort singleVk;
+            bool singleExt;
+            if (TryResolveKey(k, out singleVk, out singleExt))
+            {
+                SendSingleVk(singleVk, singleExt);
+                return "Sent key " + k;
+            }
 
             if (k.Length == 1)
             {
                 TypeText(k, false);
                 return "Sent key " + k;
             }
-            SendSingleVk(0x0D, false);
-            return "Sent key " + k;
+            return "Unrecognized key " + k;
         }
     }
 
@@ -893,7 +1173,7 @@ namespace JarvisPcAgent
                 hello["type"] = "agent:hello";
                 hello["hostname"] = Environment.MachineName;
                 hello["osVersion"] = Environment.OSVersion.VersionString;
-                hello["username"] = Environment.UserName;
+                hello["username"] = DesktopHelper.GetActiveUserDisplayName();
                 hello["screenWidth"] = screenSize.Width;
                 hello["screenHeight"] = screenSize.Height;
                 SendText(ws, json.Serialize(hello), cts.Token);
@@ -1262,26 +1542,179 @@ namespace JarvisPcAgent
             return false;
         }
 
-        private static string RunProcess(string exe, string arguments, string cwd)
+        private static string RunProcess(string exe, string arguments, string cwd, int timeoutMs, bool background)
         {
+            string resolvedCwd = (!string.IsNullOrEmpty(cwd) && Directory.Exists(cwd)) ? cwd : DesktopHelper.GetActiveUserProfileDir();
+            if (background)
+            {
+                string fullCmd = "\\"" + exe + "\\" " + arguments;
+                if (DesktopHelper.LaunchInActiveUserSession(fullCmd, resolvedCwd, true))
+                {
+                    return "Started background process in active user session";
+                }
+            }
+
             ProcessStartInfo psi = new ProcessStartInfo();
             psi.FileName = exe;
             psi.Arguments = arguments;
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
+            psi.WorkingDirectory = resolvedCwd;
+            if (background)
+            {
+                Process bg = Process.Start(psi);
+                return "Started background process (pid " + (bg != null ? bg.Id.ToString() : "unknown") + ")";
+            }
+
             psi.RedirectStandardOutput = true;
             psi.RedirectStandardError = true;
-            if (!string.IsNullOrEmpty(cwd) && Directory.Exists(cwd))
+            StringBuilder outBuf = new StringBuilder();
+            StringBuilder errBuf = new StringBuilder();
+            using (Process proc = new Process())
             {
-                psi.WorkingDirectory = cwd;
+                proc.StartInfo = psi;
+                proc.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
+                {
+                    if (e.Data != null && outBuf.Length < 65536) outBuf.AppendLine(e.Data);
+                };
+                proc.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+                {
+                    if (e.Data != null && errBuf.Length < 32768) errBuf.AppendLine(e.Data);
+                };
+                proc.Start();
+                proc.BeginOutputReadLine();
+                proc.BeginErrorReadLine();
+                int waitLimit = Math.Max(3000, Math.Min(115000, timeoutMs > 0 ? timeoutMs : 60000));
+                if (!proc.WaitForExit(waitLimit))
+                {
+                    try { proc.Kill(); } catch { }
+                    return outBuf.ToString() + errBuf.ToString() + "\\n[Command timed out after " + waitLimit + "ms]";
+                }
+                proc.WaitForExit();
+                return outBuf.ToString() + errBuf.ToString();
             }
-            using (Process proc = Process.Start(psi))
+        }
+
+        private static string GetForegroundWindowTitleSafe()
+        {
+            try
             {
-                string stdout = proc.StandardOutput.ReadToEnd();
-                string stderr = proc.StandardError.ReadToEnd();
-                proc.WaitForExit(30000);
-                return stdout + stderr;
+                IntPtr fg = NativeWin32.GetForegroundWindow();
+                if (fg == IntPtr.Zero) return "";
+                int len = NativeWin32.GetWindowTextLength(fg);
+                if (len <= 0) return "";
+                StringBuilder sb = new StringBuilder(len + 1);
+                NativeWin32.GetWindowText(fg, sb, sb.Capacity);
+                return sb.ToString();
             }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static List<Dictionary<string, object>> ListVisibleWindows()
+        {
+            List<Dictionary<string, object>> list = new List<Dictionary<string, object>>();
+            IntPtr fg = NativeWin32.GetForegroundWindow();
+            NativeWin32.EnumWindows(delegate(IntPtr hWnd, IntPtr lParam)
+            {
+                if (!NativeWin32.IsWindowVisible(hWnd)) return true;
+                int len = NativeWin32.GetWindowTextLength(hWnd);
+                if (len <= 0) return true;
+                StringBuilder sb = new StringBuilder(len + 1);
+                NativeWin32.GetWindowText(hWnd, sb, sb.Capacity);
+                string title = sb.ToString().Trim();
+                if (string.IsNullOrEmpty(title)) return true;
+                NativeWin32.RECT rc;
+                if (!NativeWin32.GetWindowRect(hWnd, out rc)) return true;
+                int w = rc.Right - rc.Left;
+                int h = rc.Bottom - rc.Top;
+                if (w <= 0 || h <= 0) return true;
+                uint pid = 0;
+                NativeWin32.GetWindowThreadProcessId(hWnd, out pid);
+                Dictionary<string, object> row = new Dictionary<string, object>();
+                row["windowId"] = hWnd.ToInt64().ToString();
+                row["title"] = title;
+                row["pid"] = (int)pid;
+                row["x"] = rc.Left;
+                row["y"] = rc.Top;
+                row["width"] = w;
+                row["height"] = h;
+                row["active"] = (hWnd == fg);
+                list.Add(row);
+                return true;
+            }, IntPtr.Zero);
+            return list;
+        }
+
+        private static string ControlWindowSafe(string query, string action, int x, int y, int width, int height)
+        {
+            List<Dictionary<string, object>> wins = ListVisibleWindows();
+            Dictionary<string, object> target = null;
+            string q = (query == null) ? "" : query.Trim();
+            for (int i = 0; i < wins.Count; i++)
+            {
+                if (Convert.ToString(wins[i]["windowId"]) == q) { target = wins[i]; break; }
+            }
+            if (target == null)
+            {
+                for (int i = 0; i < wins.Count; i++)
+                {
+                    if (Convert.ToString(wins[i]["title"]).IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        target = wins[i];
+                        break;
+                    }
+                }
+            }
+            if (target == null && q.Equals("active", StringComparison.OrdinalIgnoreCase))
+            {
+                for (int i = 0; i < wins.Count; i++)
+                {
+                    if (Convert.ToBoolean(wins[i]["active"])) { target = wins[i]; break; }
+                }
+            }
+            if (target == null) throw new InvalidOperationException("No matching window found for: " + q);
+
+            IntPtr hwnd = new IntPtr(Convert.ToInt64(target["windowId"]));
+            string title = Convert.ToString(target["title"]);
+            string act = (action == null) ? "focus" : action.ToLowerInvariant();
+            if (act == "minimize")
+            {
+                NativeWin32.ShowWindow(hwnd, NativeWin32.SW_MINIMIZE);
+                return "Minimized " + title;
+            }
+            if (act == "maximize")
+            {
+                NativeWin32.ShowWindow(hwnd, NativeWin32.SW_MAXIMIZE);
+                NativeWin32.SetForegroundWindow(hwnd);
+                return "Maximized " + title;
+            }
+            if (act == "close")
+            {
+                NativeWin32.PostMessage(hwnd, NativeWin32.WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+                return "Closed " + title;
+            }
+            if (act == "move" || act == "resize")
+            {
+                int nx = (x >= 0) ? x : Convert.ToInt32(target["x"]);
+                int ny = (y >= 0) ? y : Convert.ToInt32(target["y"]);
+                int nw = (width > 0) ? width : Convert.ToInt32(target["width"]);
+                int nh = (height > 0) ? height : Convert.ToInt32(target["height"]);
+                NativeWin32.MoveWindow(hwnd, nx, ny, nw, nh, true);
+                return "Updated geometry of " + title;
+            }
+            NativeWin32.ShowWindow(hwnd, NativeWin32.SW_RESTORE);
+            uint fgPid;
+            IntPtr fgWnd = NativeWin32.GetForegroundWindow();
+            uint fgTid = fgWnd != IntPtr.Zero ? NativeWin32.GetWindowThreadProcessId(fgWnd, out fgPid) : 0;
+            uint curTid = NativeWin32.GetCurrentThreadId();
+            if (fgTid != 0 && fgTid != curTid) NativeWin32.AttachThreadInput(fgTid, curTid, true);
+            NativeWin32.BringWindowToTop(hwnd);
+            NativeWin32.SetForegroundWindow(hwnd);
+            if (fgTid != 0 && fgTid != curTid) NativeWin32.AttachThreadInput(fgTid, curTid, false);
+            return "Focused " + title;
         }
 
         private static object ExecuteTool(string tool, Dictionary<string, object> args, JavaScriptSerializer json)
@@ -1289,9 +1722,19 @@ namespace JarvisPcAgent
             if (tool == "desktop_screenshot")
             {
                 Size sz = GetScreenSizeSafe();
+                string fgTitle = "";
+                string deskName = "Default";
+                Input.Execute(delegate
+                {
+                    DesktopHelper.SwitchThreadToInputDesktop(out deskName);
+                    fgTitle = GetForegroundWindowTitleSafe();
+                    return null;
+                });
                 Dictionary<string, object> res = new Dictionary<string, object>();
                 res["width"] = sz.Width;
                 res["height"] = sz.Height;
+                res["foregroundWindow"] = fgTitle;
+                res["desktopName"] = deskName;
                 res["note"] = "Captured live real Windows PC frame (.exe)";
                 return res;
             }
@@ -1334,7 +1777,33 @@ namespace JarvisPcAgent
                         NativeWin32.mouse_event(NativeWin32.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
                         NativeWin32.mouse_event(NativeWin32.MOUSEEVENTF_LEFTUP, 0, 0, 0, UIntPtr.Zero);
                     }
-                    return "Clicked " + btn + " at (" + x + ", " + y + ")";
+                    return "Clicked " + btn + " at (" + x + ", " + y + ") foreground=" + GetForegroundWindowTitleSafe();
+                });
+            }
+
+            if (tool == "desktop_drag")
+            {
+                int sx = GetInt(args, "startX", 0);
+                int sy = GetInt(args, "startY", 0);
+                int ex = GetInt(args, "endX", 0);
+                int ey = GetInt(args, "endY", 0);
+                string btn = GetStr(args, "button", "left");
+                uint downFlag = (btn == "right") ? NativeWin32.MOUSEEVENTF_RIGHTDOWN : NativeWin32.MOUSEEVENTF_LEFTDOWN;
+                uint upFlag = (btn == "right") ? NativeWin32.MOUSEEVENTF_RIGHTUP : NativeWin32.MOUSEEVENTF_LEFTUP;
+                return Input.Execute(delegate
+                {
+                    NativeWin32.SetCursorPos(sx, sy);
+                    Thread.Sleep(25);
+                    NativeWin32.mouse_event(downFlag, 0, 0, 0, UIntPtr.Zero);
+                    for (int s = 1; s <= 10; s++)
+                    {
+                        int ix = sx + ((ex - sx) * s) / 10;
+                        int iy = sy + ((ey - sy) * s) / 10;
+                        NativeWin32.SetCursorPos(ix, iy);
+                        Thread.Sleep(10);
+                    }
+                    NativeWin32.mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
+                    return "Dragged " + btn + " from (" + sx + ", " + sy + ") to (" + ex + ", " + ey + ")";
                 });
             }
 
@@ -1360,7 +1829,7 @@ namespace JarvisPcAgent
                 return Input.Execute(delegate
                 {
                     InputWorker.TypeText(txt, enter);
-                    return "Typed " + txt.Length + " chars";
+                    return "Typed " + txt.Length + " chars into " + GetForegroundWindowTitleSafe();
                 });
             }
 
@@ -1370,6 +1839,30 @@ namespace JarvisPcAgent
                 return Input.Execute(delegate
                 {
                     return InputWorker.SendKeyName(k);
+                });
+            }
+
+            if (tool == "window_list")
+            {
+                return Input.Execute(delegate
+                {
+                    Dictionary<string, object> payload = new Dictionary<string, object>();
+                    payload["windows"] = ListVisibleWindows();
+                    return payload;
+                });
+            }
+
+            if (tool == "window_control")
+            {
+                string wid = GetStr(args, "windowId", "active");
+                string act = GetStr(args, "action", "focus");
+                int wx = GetInt(args, "x", -1);
+                int wy = GetInt(args, "y", -1);
+                int ww = GetInt(args, "width", -1);
+                int wh = GetInt(args, "height", -1);
+                return Input.Execute(delegate
+                {
+                    return ControlWindowSafe(wid, act, wx, wy, ww, wh);
                 });
             }
 
@@ -1398,8 +1891,12 @@ namespace JarvisPcAgent
             if (tool == "browser_navigate")
             {
                 string url = GetStr(args, "url", "https://modelcontextprotocol.io");
-                Process.Start(url);
-                return "Opened " + url;
+                string safeUrl = url.Replace("\\"", "");
+                if (!DesktopHelper.LaunchInActiveUserSession("cmd.exe /c start \\"\\" \\"" + safeUrl + "\\"", null, true))
+                {
+                    Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                }
+                return "Opened " + url + " in user browser";
             }
 
             if (tool == "open_app")
@@ -1407,55 +1904,78 @@ namespace JarvisPcAgent
                 string cmd = GetStr(args, "command", "");
                 if (!string.IsNullOrEmpty(cmd))
                 {
-                    Process.Start("powershell.exe", "-NoExit -Command " + cmd);
+                    if (!DesktopHelper.LaunchInActiveUserSession("powershell.exe -NoExit -Command " + cmd, null, false))
+                    {
+                        Process.Start("powershell.exe", "-NoExit -Command " + cmd);
+                    }
                     return "Started " + cmd;
                 }
                 string app = GetStr(args, "app", "").ToLowerInvariant();
                 if (app == "edge" || app == "chromium" || app == "chrome" || app == "browser")
                 {
-                    string url = GetStr(args, "url", "https://modelcontextprotocol.io");
-                    Process.Start(url);
-                    return "Opened browser";
+                    string url = GetStr(args, "url", "https://modelcontextprotocol.io").Replace("\\"", "");
+                    if (!DesktopHelper.LaunchInActiveUserSession("cmd.exe /c start \\"\\" \\"" + url + "\\"", null, true))
+                    {
+                        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                    }
+                    return "Opened user browser (" + url + ")";
                 }
                 if (app == "notepad" || app == "mousepad" || app == "editor")
                 {
                     string filePath = GetStr(args, "filePath", "");
-                    if (!string.IsNullOrEmpty(filePath)) Process.Start("notepad.exe", filePath);
-                    else Process.Start("notepad.exe");
+                    string npCmd = string.IsNullOrEmpty(filePath) ? "notepad.exe" : "notepad.exe \\"" + filePath + "\\"";
+                    if (!DesktopHelper.LaunchInActiveUserSession(npCmd, null, false))
+                    {
+                        if (!string.IsNullOrEmpty(filePath)) Process.Start("notepad.exe", filePath);
+                        else Process.Start("notepad.exe");
+                    }
                     return "Opened Notepad";
                 }
                 if (app == "explorer" || app == "files")
                 {
-                    string filePath = GetStr(args, "filePath", Environment.GetFolderPath(Environment.SpecialFolder.Desktop));
-                    Process.Start("explorer.exe", filePath);
+                    string filePath = GetStr(args, "filePath", DesktopHelper.GetActiveUserDesktopDir());
+                    if (!DesktopHelper.LaunchInActiveUserSession("explorer.exe \\"" + filePath + "\\"", null, false))
+                    {
+                        Process.Start("explorer.exe", filePath);
+                    }
                     return "Opened Explorer";
                 }
-                if (app == "calculator" || app == "calc")
+                if (app == "calculator" || app == "calc" || app == "galculator")
                 {
-                    Process.Start("calc.exe");
+                    if (!DesktopHelper.LaunchInActiveUserSession("calc.exe", null, false))
+                    {
+                        Process.Start("calc.exe");
+                    }
                     return "Opened Calculator";
                 }
-                Process.Start("powershell.exe");
+                if (!DesktopHelper.LaunchInActiveUserSession("powershell.exe", DesktopHelper.GetActiveUserProfileDir(), false))
+                {
+                    Process.Start("powershell.exe");
+                }
                 return "Opened PowerShell";
             }
 
             if (tool == "run_bash")
             {
                 string cmd = GetStr(args, "command", "");
-                string cwd = GetStr(args, "cwd", Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-                return RunProcess("cmd.exe", "/c " + cmd, cwd);
+                string cwd = GetStr(args, "cwd", DesktopHelper.GetActiveUserProfileDir());
+                int timeoutMs = GetInt(args, "timeoutMs", 60000);
+                bool bg = GetBool(args, "background");
+                return RunProcess("cmd.exe", "/c " + cmd, cwd, timeoutMs, bg);
             }
 
             if (tool == "run_powershell")
             {
                 string cmd = GetStr(args, "command", "");
-                string cwd = GetStr(args, "cwd", Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
-                return RunProcess("powershell.exe", "-NoProfile -NonInteractive -Command " + cmd, cwd);
+                string cwd = GetStr(args, "cwd", DesktopHelper.GetActiveUserProfileDir());
+                int timeoutMs = GetInt(args, "timeoutMs", 60000);
+                bool bg = GetBool(args, "background");
+                return RunProcess("powershell.exe", "-NoProfile -NonInteractive -Command " + cmd, cwd, timeoutMs, bg);
             }
 
             if (tool == "file_list")
             {
-                string dirPath = GetStr(args, "path", Environment.GetFolderPath(Environment.SpecialFolder.Desktop));
+                string dirPath = GetStr(args, "path", DesktopHelper.GetActiveUserDesktopDir());
                 List<Dictionary<string, object>> list = new List<Dictionary<string, object>>();
                 DirectoryInfo di = new DirectoryInfo(dirPath);
                 FileSystemInfo[] items = di.GetFileSystemInfos();

@@ -33,6 +33,15 @@ import websockets
 WS_URI = ${JSON.stringify(finalWsUrl)}
 pyautogui.FAILSAFE = False
 
+if os.name == "nt":
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
 
 def keep_windows_awake():
     if os.name == "nt":
@@ -134,6 +143,116 @@ def capture_frame_payload() -> dict:
     }
 
 
+def _win32_unicode_type(text: str):
+    import ctypes.wintypes as wt
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wt.WORD),
+            ("wScan", wt.WORD),
+            ("dwFlags", wt.DWORD),
+            ("time", wt.DWORD),
+            ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+        ]
+
+    class INPUT_UNION(ctypes.Union):
+        _fields_ = [("ki", KEYBDINPUT)]
+
+    class INPUT(ctypes.Structure):
+        _fields_ = [("type", wt.DWORD), ("union", INPUT_UNION)]
+
+    KEYEVENTF_UNICODE = 0x0004
+    KEYEVENTF_KEYUP = 0x0002
+    INPUT_KEYBOARD = 1
+    extra = ctypes.c_ulong(0)
+    delay = 0.002 if len(text) > 36 else 0.006
+    for ch in text:
+        if ch == "\\r":
+            continue
+        if ch == "\\n":
+            pyautogui.press("enter")
+            time.sleep(delay)
+            continue
+        if ch == "\\t":
+            pyautogui.press("tab")
+            time.sleep(delay)
+            continue
+        code = ord(ch)
+        down = INPUT(INPUT_KEYBOARD, INPUT_UNION(ki=KEYBDINPUT(0, code, KEYEVENTF_UNICODE, 0, ctypes.pointer(extra))))
+        up = INPUT(INPUT_KEYBOARD, INPUT_UNION(ki=KEYBDINPUT(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, 0, ctypes.pointer(extra))))
+        arr = (INPUT * 2)(down, up)
+        ctypes.windll.user32.SendInput(2, arr, ctypes.sizeof(INPUT))
+        time.sleep(delay)
+
+
+def _get_foreground_title() -> str:
+    if os.name != "nt":
+        return ""
+    try:
+        hwnd = ctypes.windll.user32.GetForegroundWindow()
+        if not hwnd:
+            return ""
+        n = ctypes.windll.user32.GetWindowTextLengthW(hwnd)
+        if n <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(n + 1)
+        ctypes.windll.user32.GetWindowTextW(hwnd, buf, n + 1)
+        return buf.value
+    except Exception:
+        return ""
+
+
+def _list_windows_nt() -> list:
+    if os.name != "nt":
+        return []
+    user32 = ctypes.windll.user32
+    fg = user32.GetForegroundWindow()
+    results = []
+
+    class RECT(ctypes.Structure):
+        _fields_ = [
+            ("left", ctypes.c_long),
+            ("top", ctypes.c_long),
+            ("right", ctypes.c_long),
+            ("bottom", ctypes.c_long),
+        ]
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    def enum_cb(hwnd, _lp):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        n = user32.GetWindowTextLengthW(hwnd)
+        if n <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(n + 1)
+        user32.GetWindowTextW(hwnd, buf, n + 1)
+        title = buf.value.strip()
+        if not title:
+            return True
+        rc = RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+            return True
+        w, h = rc.right - rc.left, rc.bottom - rc.top
+        if w <= 0 or h <= 0:
+            return True
+        pid = ctypes.c_ulong(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        results.append({
+            "windowId": str(int(hwnd)),
+            "title": title,
+            "pid": int(pid.value),
+            "x": int(rc.left),
+            "y": int(rc.top),
+            "width": int(w),
+            "height": int(h),
+            "active": hwnd == fg,
+        })
+        return True
+
+    user32.EnumWindows(enum_cb, 0)
+    return results
+
+
 def run_tool(tool: str, args: dict):
     try_attach_input_desktop()
     if tool == "desktop_screenshot":
@@ -141,7 +260,7 @@ def run_tool(tool: str, args: dict):
             w, h = pyautogui.size()
         except Exception:
             w, h = 960, 540
-        return {"width": w, "height": h, "note": "Captured live real PC frame"}
+        return {"width": w, "height": h, "foregroundWindow": _get_foreground_title(), "note": "Captured live real PC frame"}
 
     if tool == "desktop_move":
         pyautogui.moveTo(int(args.get("x", 0)), int(args.get("y", 0)))
@@ -157,7 +276,17 @@ def run_tool(tool: str, args: dict):
             pyautogui.doubleClick(x=x, y=y)
         else:
             pyautogui.click(x=x, y=y, button="left")
-        return f"Clicked {btn} at ({x}, {y})"
+        return f"Clicked {btn} at ({x}, {y}) foreground={_get_foreground_title()}"
+
+    if tool == "desktop_drag":
+        sx = int(args.get("startX", 0))
+        sy = int(args.get("startY", 0))
+        ex = int(args.get("endX", 0))
+        ey = int(args.get("endY", 0))
+        btn = str(args.get("button", "left"))
+        pyautogui.moveTo(sx, sy)
+        pyautogui.dragTo(ex, ey, duration=0.25, button="right" if btn == "right" else "left")
+        return f"Dragged {btn} from ({sx}, {sy}) to ({ex}, {ey})"
 
     if tool == "desktop_scroll":
         x = int(args.get("x", 640))
@@ -170,10 +299,13 @@ def run_tool(tool: str, args: dict):
 
     if tool == "desktop_type":
         text = str(args.get("text", ""))
-        pyautogui.write(text, interval=0.01)
+        if os.name == "nt":
+            _win32_unicode_type(text)
+        else:
+            pyautogui.write(text, interval=0.005)
         if args.get("enter"):
             pyautogui.press("enter")
-        return f"Typed {len(text)} chars"
+        return f"Typed {len(text)} chars into {_get_foreground_title()}"
 
     if tool == "desktop_key":
         key = str(args.get("key", "enter"))
@@ -181,30 +313,79 @@ def run_tool(tool: str, args: dict):
             ctypes.windll.user32.LockWorkStation()
             return "Locked workstation (Win+L)"
         key_map = {
-            "Enter": "enter",
-            "Return": "enter",
-            "Space": "space",
+            "enter": "enter",
+            "return": "enter",
+            "space": "space",
             " ": "space",
-            "Tab": "tab",
-            "Escape": "esc",
-            "Backspace": "backspace",
-            "Delete": "delete",
-            "Home": "home",
-            "End": "end",
-            "PageUp": "pageup",
-            "PageDown": "pagedown",
-            "ArrowUp": "up",
-            "ArrowDown": "down",
-            "ArrowLeft": "left",
-            "ArrowRight": "right",
-            "Win": "win",
+            "tab": "tab",
+            "escape": "esc",
+            "esc": "esc",
+            "backspace": "backspace",
+            "delete": "delete",
+            "del": "delete",
+            "insert": "insert",
+            "home": "home",
+            "end": "end",
+            "pageup": "pageup",
+            "prior": "pageup",
+            "pagedown": "pagedown",
+            "next": "pagedown",
+            "arrowup": "up",
+            "up": "up",
+            "arrowdown": "down",
+            "down": "down",
+            "arrowleft": "left",
+            "left": "left",
+            "arrowright": "right",
+            "right": "right",
+            "win": "win",
+            "super": "win",
+            "super_l": "win",
+            "meta": "win",
+            "control": "ctrl",
         }
         if "+" in key:
-            parts = [p.strip().lower() for p in key.split("+") if p.strip()]
+            parts = [key_map.get(p.strip().lower(), p.strip().lower()) for p in key.split("+") if p.strip()]
             pyautogui.hotkey(*parts)
         else:
-            pyautogui.press(key_map.get(key, key.lower()))
+            pyautogui.press(key_map.get(key.strip().lower(), key.strip().lower()))
         return f"Sent key {key}"
+
+    if tool == "window_list":
+        return {"windows": _list_windows_nt()}
+
+    if tool == "window_control":
+        if os.name != "nt":
+            return "window_control is only supported on Windows"
+        wins = _list_windows_nt()
+        q = str(args.get("windowId") or "active").strip()
+        target = next((w for w in wins if w["windowId"] == q), None)
+        if not target:
+            target = next((w for w in wins if q.lower() in w["title"].lower()), None)
+        if not target and q.lower() == "active":
+            target = next((w for w in wins if w["active"]), None)
+        if not target:
+            raise ValueError(f"Window not found: {q}")
+        hwnd = int(target["windowId"])
+        act = str(args.get("action") or "focus").lower()
+        user32 = ctypes.windll.user32
+        if act == "minimize":
+            user32.ShowWindow(hwnd, 6)
+        elif act == "maximize":
+            user32.ShowWindow(hwnd, 3)
+            user32.SetForegroundWindow(hwnd)
+        elif act == "close":
+            user32.PostMessageW(hwnd, 0x0010, 0, 0)
+        elif act in ("move", "resize"):
+            nx = int(args.get("x", target["x"]))
+            ny = int(args.get("y", target["y"]))
+            nw = int(args.get("width", target["width"]))
+            nh = int(args.get("height", target["height"]))
+            user32.MoveWindow(hwnd, nx, ny, nw, nh, True)
+        else:
+            user32.ShowWindow(hwnd, 9)
+            user32.SetForegroundWindow(hwnd)
+        return f"{act} on {target['title']}"
 
     if tool == "unlock_pc":
         pin = str(args.get("pin") or "")
@@ -246,7 +427,7 @@ def run_tool(tool: str, args: dict):
             else:
                 subprocess.Popen(["xdg-open", target])
             return "Opened files"
-        if app in ("calculator", "calc"):
+        if app in ("calculator", "calc", "galculator"):
             subprocess.Popen("calc.exe" if os.name == "nt" else "galculator", shell=True)
             return "Opened calculator"
         subprocess.Popen("powershell.exe" if os.name == "nt" else "bash", shell=True)
@@ -255,13 +436,20 @@ def run_tool(tool: str, args: dict):
     if tool in ("run_bash", "run_powershell"):
         cmd = str(args.get("command", ""))
         cwd = str(args.get("cwd") or Path.home())
+        timeout_sec = max(5, min(115, int(args.get("timeoutMs", 60000)) // 1000))
+        if args.get("background"):
+            if os.name == "nt" and tool == "run_powershell":
+                p = subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd], cwd=cwd)
+            else:
+                p = subprocess.Popen(cmd, cwd=cwd, shell=True)
+            return f"Started background process (pid {p.pid})"
         if os.name == "nt" and tool == "run_powershell":
             proc = subprocess.run(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", cmd],
                 cwd=cwd,
                 capture_output=True,
                 text=True,
-                timeout=30,
+                timeout=timeout_sec,
             )
         else:
             proc = subprocess.run(
@@ -270,7 +458,7 @@ def run_tool(tool: str, args: dict):
                 shell=True,
                 capture_output=True,
                 text=True,
-                timeout=30,
+                timeout=timeout_sec,
             )
         return (proc.stdout or "") + (proc.stderr or "")
 

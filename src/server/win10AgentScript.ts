@@ -18,6 +18,9 @@ using System.Runtime.InteropServices;
 
 public class Win32Input {
     [DllImport("user32.dll")]
+    public static extern bool SetProcessDPIAware();
+
+    [DllImport("user32.dll")]
     public static extern bool SetCursorPos(int X, int Y);
 
     [DllImport("user32.dll")]
@@ -25,6 +28,12 @@ public class Win32Input {
 
     [DllImport("user32.dll")]
     public static extern bool LockWorkStation();
+
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
     public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
     public const uint MOUSEEVENTF_LEFTUP = 0x0004;
@@ -34,6 +43,7 @@ public class Win32Input {
 }
 "@
 }
+[Win32Input]::SetProcessDPIAware() | Out-Null
 
 function Get-ScreenFrameJson {
     $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -95,6 +105,16 @@ function Invoke-AgentTool($msg) {
             }
             return "Clicked $($a.button) at ($($a.x), $($a.y))"
         }
+        "desktop_drag" {
+            [Win32Input]::SetCursorPos([int]$a.startX, [int]$a.startY) | Out-Null
+            Start-Sleep -Milliseconds 30
+            [Win32Input]::mouse_event([Win32Input]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 50
+            [Win32Input]::SetCursorPos([int]$a.endX, [int]$a.endY) | Out-Null
+            Start-Sleep -Milliseconds 50
+            [Win32Input]::mouse_event([Win32Input]::MOUSEEVENTF_LEFTUP, 0, 0, 0, [UIntPtr]::Zero)
+            return "Dragged from ($($a.startX), $($a.startY)) to ($($a.endX), $($a.endY))"
+        }
         "desktop_scroll" {
             $sx = if ($null -ne $a.x) { [int]$a.x } else { 640 }
             $sy = if ($null -ne $a.y) { [int]$a.y } else { 360 }
@@ -117,10 +137,34 @@ function Invoke-AgentTool($msg) {
                 [Win32Input]::LockWorkStation() | Out-Null
                 return "Locked workstation (Win+L)"
             }
-            $map = @{ "Enter" = "{ENTER}"; "Return" = "{ENTER}"; "Space" = " "; "Tab" = "{TAB}"; "Escape" = "{ESC}"; "Backspace" = "{BACKSPACE}"; "Ctrl+S" = "^s"; "Ctrl+C" = "^c"; "Ctrl+V" = "^v"; "Alt+F4" = "%{F4}"; "Win" = "^{ESC}" }
+            $map = @{
+                "Enter" = "{ENTER}"; "Return" = "{ENTER}"; "Space" = " "; "Tab" = "{TAB}"; "Escape" = "{ESC}"; "Esc" = "{ESC}";
+                "Backspace" = "{BACKSPACE}"; "Delete" = "{DELETE}"; "Home" = "{HOME}"; "End" = "{END}";
+                "PageUp" = "{PGUP}"; "PageDown" = "{PGDN}"; "Up" = "{UP}"; "ArrowUp" = "{UP}"; "Down" = "{DOWN}"; "ArrowDown" = "{DOWN}";
+                "Left" = "{LEFT}"; "ArrowLeft" = "{LEFT}"; "Right" = "{RIGHT}"; "ArrowRight" = "{RIGHT}";
+                "Ctrl+S" = "^s"; "Ctrl+C" = "^c"; "Ctrl+V" = "^v"; "Ctrl+A" = "^a"; "Ctrl+L" = "^l"; "Ctrl+T" = "^t"; "Ctrl+W" = "^w";
+                "Ctrl+Enter" = "^{ENTER}"; "Alt+F4" = "%{F4}"; "Alt+Tab" = "%{TAB}"; "F5" = "{F5}"; "F11" = "{F11}"; "Win" = "^{ESC}"
+            }
             $send = if ($map.ContainsKey($k)) { $map[$k] } else { $k }
             [System.Windows.Forms.SendKeys]::SendWait($send)
             return "Sent key $k"
+        }
+        "window_list" {
+            $wins = Get-Process | Where-Object { $_.MainWindowTitle -ne "" -and $_.MainWindowHandle -ne 0 } | ForEach-Object {
+                @{ windowId = [string]$_.MainWindowHandle; title = $_.MainWindowTitle; pid = $_.Id }
+            }
+            return @{ windows = @($wins) }
+        }
+        "window_control" {
+            $q = [string]$a.windowId
+            $proc = Get-Process | Where-Object { ([string]$_.MainWindowHandle -eq $q) -or ($_.MainWindowTitle -like "*$q*") } | Select-Object -First 1
+            if ($null -eq $proc) { throw "Window not found: $q" }
+            $act = ([string]$a.action).ToLower()
+            if ($act -eq "minimize") { [Win32Input]::ShowWindow($proc.MainWindowHandle, 6) | Out-Null }
+            elseif ($act -eq "maximize") { [Win32Input]::ShowWindow($proc.MainWindowHandle, 3) | Out-Null; [Win32Input]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null }
+            elseif ($act -eq "close") { $proc.CloseMainWindow() | Out-Null }
+            else { [Win32Input]::ShowWindow($proc.MainWindowHandle, 9) | Out-Null; [Win32Input]::SetForegroundWindow($proc.MainWindowHandle) | Out-Null }
+            return "$act on $($proc.MainWindowTitle)"
         }
         "open_app" {
             $app = ([string]$a.app).ToLower()
@@ -136,7 +180,7 @@ function Invoke-AgentTool($msg) {
                 }
                 { $_ -in @("notepad", "mousepad", "editor") } { Start-Process notepad ([string]$a.filePath); return "Opened Notepad" }
                 { $_ -in @("explorer", "files") } { Start-Process explorer ([string]$a.filePath); return "Opened Explorer" }
-                { $_ -in @("calculator", "calc") } { Start-Process calc; return "Opened Calculator" }
+                { $_ -in @("calculator", "calc", "galculator") } { Start-Process calc; return "Opened Calculator" }
                 default { Start-Process powershell; return "Opened PowerShell" }
             }
         }

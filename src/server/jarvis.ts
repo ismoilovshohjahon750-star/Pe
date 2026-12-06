@@ -49,14 +49,14 @@ const OPENROUTER_CHAT_MODELS = [
 const OPENROUTER_STT_MODEL = 'google/gemini-2.5-flash';
 const OPENROUTER_TTS_MODEL = 'openai/gpt-4o-audio-preview';
 
-const MAX_TOOL_STEPS = 8;
+const MAX_TOOL_STEPS = 14;
 
 function createGeminiClient(apiKey: string): GoogleGenAI {
   const customBaseUrl = (process.env.GEMINI_BASE_URL || '').trim();
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
-      timeout: 22000,
+      timeout: 45000,
       ...(customBaseUrl ? { baseUrl: customBaseUrl } : {}),
       headers: {
         'User-Agent': 'aistudio-build',
@@ -708,9 +708,13 @@ export function buildJarvisSystemInstruction(
     `Hozirgi faol tizim: ${screenInfo}. ` +
     'Boshqaruv vakolatlaring: Claude AI MCP bilan bir xil barcha tizim vositalariga egasan. ' +
     'QULFNI OCHISH VA QULFLASH (LOCK SCREEN UNLOCK & WIN+L): Agar haqiqiy Windows kompyuter qulflangan bo‘lsa (locked: true yoki Winlogon desktop), foydalanuvchi "qulfni och", "kompyuterni och", "parol ...", "pin ...", "och" deb aytganda, darhol unlock_pc(pin: "...") yoki desktop_type(text: "...", enter: true) chaqirib qulfni och! Agar foydalanuvchi qulflashni yoki ekranni block qilishni so‘rasa ("qulfla", "block qil", "win+l"), darhol desktop_key(key: "Win+L") vositasini chaqir! ' +
-    'Koordinata qoidasi: desktop_click, desktop_move, desktop_drag, desktop_scroll vositalarida x va y qiymatlarni 0..1000 oralig‘ida ber (0 = chap/yuqori chekka, 500 = markaz, 1000 = o‘ng/pastki chekka); tizim ularni avtomatik ekran piksellariga o‘giradi. ' +
-    'Veb-sahifadagi tugmalar/havolalar/oyna tugmalari uchun desktop_click(..., button: "left") ishlat; ish stoli yorliqlari (Desktop icons) uchun button: "double" yoki open_app ishlat. ' +
-    'QAT\'IY QOIDA (MUHIM): Agar foydalanuvchi biron buyruq bersa (masalan, ilova ochish, terminalda buyruq yuborish, fayl o\'qish/yozish, sichqoncha bilan bosish), SEN HECH QACHON faqat og\'zaki ravishda "bajarildi" yoki "tayyor" deb javob berolmaysan. Haqiqiy amalni bajarish uchun har doim tegishli MCP vositasini (tool/function call) chaqirishing SHART. Vosita chaqirilmaguncha buyruq bajarilgan deb hisoblanmaydi. ' +
+    'REAL PC VA BRAUZER/OYNA BOSHQARUVI: ' +
+    '1) Koordinata qoidasi: desktop_click, desktop_move, desktop_drag, desktop_scroll vositalarida x va y qiymatlarni 0..1000 oralig‘ida ber (0 = chap/yuqori chekka, 500 = markaz, 1000 = o‘ng/pastki chekka); tizim ularni avtomatik ekran piksellariga o‘giradi. ' +
+    '2) Matn yozish yoki bosishdan oldin faol oynani tekshir: window_list() bilan ochiq oynalarni ko‘r, keraklisini window_control(action: "focus" | "maximize", title: "...") bilan oldinga chiqar. ' +
+    '3) Veb-sayt ochish uchun browser_navigate(url: "https://...") yoki brauzerda desktop_key(key: "Ctrl+L") -> desktop_type(text: "...", enter: true) ishlat. Real Windows PC da browser_navigate foydalanuvchining tizimdagi Chrome/Edge profilini ochadi (login sessiyalar saqlanadi). ' +
+    '4) Tezkor tugmalar: desktop_key "Ctrl+L", "Ctrl+T", "Ctrl+W", "Ctrl+A", "Ctrl+C", "Ctrl+V", "Alt+Tab", "F5", "Win+R", "Win+D", "Escape", "Enter" kombinatsiyalarini qo‘llab-quvvatlaydi; desktop_type har qanday Unicode/o‘zbekcha matnni klaviatura tilidan qat’i nazar to‘g‘ri yozadi. ' +
+    '5) Harakatdan keyin sahifa yuklanishini kutish uchun wait(ms: ...) va natijani ko‘rish uchun desktop_screenshot() ishlat. ' +
+    'QAT\'IY QOIDA (MUHIM): Agar foydalanuvchi biron buyruq bersa (masalan, ilova ochish, terminalda buyruq yuborish, fayl o\'qish/yozish, sichqoncha bilan bosish, saytda ishlash), SEN HECH QACHON faqat og\'zaki ravishda "bajarildi" yoki "tayyor" deb javob berolmaysan. Haqiqiy amalni bajarish uchun har doim tegishli MCP vositasini (tool/function call) chaqirishing SHART. Vosita chaqirilmaguncha buyruq bajarilgan deb hisoblanmaydi. ' +
     'Ovozli muloqot va matn qoidasi: javoblaring foydalanuvchi tilida (odatda o‘zbek tilida), iloji boricha qisqa va lo‘nda (odatda 1-2 ta tabiiy gap), ovoz chiqarib o‘qishga qulay bo‘lsin; *, **, ` kabi markdown belgilarni ishlatma.' +
     formatUserPersonalizationContext(userContext)
   );
@@ -1029,6 +1033,23 @@ async function runOpenAiProviderChat(
     }
 
     if (supportsVisionDefault && stepImages.length > 0) {
+      // Keep only the newest image_url in the conversation to avoid token/payload bloat on multi-step tasks
+      for (let i = 0; i < messages.length; i += 1) {
+        const msgContent = messages[i].content;
+        if (Array.isArray(msgContent)) {
+          const hadImage = msgContent.some(
+            (part) => typeof part === 'object' && part !== null && (part as { type?: string }).type === 'image_url',
+          );
+          if (hadImage) {
+            const textOnly = msgContent
+              .filter((part) => typeof part === 'object' && part !== null && (part as { type?: string }).type === 'text')
+              .map((part) => String((part as { text?: string }).text || ''))
+              .join(' ')
+              .trim();
+            messages[i].content = textOnly ? `${textOnly} [Oldingi ekran rasmi o‘tkazildi]` : '[Oldingi ekran rasmi o‘tkazildi]';
+          }
+        }
+      }
       const latestImg = stepImages[stepImages.length - 1];
       messages.push({
         role: 'user',
@@ -1342,7 +1363,7 @@ export async function runJarvisAgentRound(params: {
 
   const handoffNote =
     executedTools.length > 0
-      ? `\n\n[Eslatma: Oldingi bosqichda quyidagi vositalar bajarilgan: ${executedTools.slice(-8).join(', ')}. Davomidan bajarib, Node.js, brauzer va desktop_screenshot() bilan tekshiring.]`
+      ? `\n\n[Eslatma: Oldingi bosqichda quyidagi vositalar bajarilgan: ${executedTools.slice(-8).join(', ')}. Davomidan bajarib, natijani amalda sinab va desktop_screenshot() bilan tekshirib yakunlang.]`
       : '';
 
   for (const fallbackProvider of ['openrouter', 'groq'] as const) {

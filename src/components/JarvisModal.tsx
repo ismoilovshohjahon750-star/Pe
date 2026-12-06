@@ -93,7 +93,7 @@ function getPhaseUzbekLabel(phase: JarvisTaskSessionState['phase']): string {
     case 'clarifying':
       return 'Talablarni aniqlashtirish';
     case 'executing':
-      return 'Kod yozilmoqda va ishga tushirilmoqda';
+      return 'Vazifa bajarilmoqda';
     case 'verifying':
       return 'Skrinshot olinib tekshirilmoqda';
     case 'awaiting_approval':
@@ -1258,7 +1258,7 @@ export function JarvisModal({
                       </p>
                     )}
                     <p className="text-[11px] text-white/55 leading-relaxed">
-                      Oddiy savollar va tezkor buyruqlar uchun <span className="text-white/85 font-medium">Chat</span>, murakkab sayt va loyihalar uchun <span className="text-cyan-200 font-medium">Task</span> rejimidan foydalaning.
+                      Oddiy savollar va tezkor buyruqlar uchun <span className="text-white/85 font-medium">Chat</span>, katta-kichik har qanday vazifani boshidan oxirigacha (saytlar, SaaS/PaaS, Real PC amallari) bajarish uchun <span className="text-cyan-200 font-medium">Task</span> rejimidan foydalaning.
                     </p>
                     {quickPrompts && quickPrompts.length > 0 && (
                       <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
@@ -1387,19 +1387,19 @@ export function JarvisModal({
                 {!taskState && !taskBusy && (
                   <div className="space-y-3 py-1">
                     <div className="text-white/85 leading-relaxed">
-                      Mustaqil avtonom agent: avval talablaringizni aniqlashtiradi, keyin kod yozib Node.js’da ishga tushiradi, brauzerda ochib ekrandan skrinshot oladi, o‘zi baholaydi va har bir o‘zgarishdan keyin tasdiqingizni so‘raydi.
+                      Universal avtonom agent: kod yozishdan tashqari istalgan katta-kichik vazifani (Real PC amallari, aistudio.google.com kabi saytlarda to‘liq SaaS/PaaS yaratish, brauzer va tizim ishlari) boshidan oxirigacha o‘zi bajaradi, skrinshot bilan tekshiradi va tasdiqlash uchun ko‘rsatadi.
                     </div>
                     <div className="flex flex-wrap gap-2">
                       {[
-                        'Men web site qilmoqchiman',
+                        'aistudio.google.com saytida ReelsFlow nomli to‘liq SaaS video ilova yarat',
                         'Kafe uchun zamonaviy web sayt yasab ber',
-                        'Admin dashboard web ilova yarat',
+                        'Chrome brauzerda YouTube ochib loyiha musiqasini qo‘y va skrinshot ol',
                       ].map((sample) => (
                         <button
                           key={sample}
                           type="button"
                           onClick={() => void startNewTask(sample)}
-                          className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] border border-white/20 text-[11px] text-white/90 text-left transition-colors cursor-pointer whitespace-nowrap"
+                          className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] border border-white/20 text-[11px] text-white/90 text-left transition-colors cursor-pointer"
                         >
                           {sample}
                         </button>
@@ -1707,7 +1707,7 @@ export function JarvisModal({
                     type="text"
                     value={taskInput}
                     onChange={(e) => setTaskInput(e.target.value)}
-                    placeholder="Avtonom vazifa bering (masalan: men web site qil)..."
+                    placeholder="Istalgan vazifani bering (masalan: aistudio.google.com da SaaS yarat yoki PCda bajar)..."
                     aria-label="Avtonom vazifa matni"
                     className="flex-1 bg-transparent text-xs text-white placeholder:text-white/55 focus:outline-none pr-2"
                   />

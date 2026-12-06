@@ -7,7 +7,6 @@ import {
   getActiveScreenEnvironment,
   hasAnyAiProviderKey,
   runJarvisAgentRound,
-  type ExecutedDesktopResult,
   type ToolExecutionCallback,
 } from './jarvis.ts';
 import type { UserPersonalizationSettings } from '../desktop/authTypes.ts';
@@ -21,8 +20,10 @@ import type {
   TaskScreenshotProof,
 } from '../desktop/taskTypes.ts';
 
-const MAX_AUTONOMOUS_ROUNDS = 3;
-const MAX_TASK_TOOL_STEPS = 22;
+const MAX_AUTONOMOUS_ROUNDS = 5;
+const MAX_TASK_TOOL_STEPS = 34;
+
+export type TaskDomain = 'web_automation' | 'build_local' | 'desktop_ops';
 
 export interface TaskAgentDeps {
   hasKeys: () => boolean;
@@ -61,6 +62,7 @@ const defaultTaskDeps: TaskAgentDeps = {
 };
 
 interface InternalTaskSession extends JarvisTaskSessionState {
+  domain: TaskDomain;
   revisionNotes: string[];
   abortController: AbortController | null;
   userContext?: Partial<UserPersonalizationSettings> | null;
@@ -80,55 +82,111 @@ interface SelfEvaluationResult {
   issuesFound?: string[];
 }
 
+const EXTERNAL_PLATFORM_REGEX =
+  /\b(https?:\/\/(?!(?:127\.0\.0\.1|localhost)\b)[^\s]+|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|google\.com|ai|io|org|net|uz|app|dev|co)\b|ai\s*studio|aistudio|chatgpt|claude\.ai|github|vercel|render\.com|youtube|google\s*(?:drive|docs|sheets|calendar)|figma)\b/i;
+
 const BROAD_BUILD_GOAL_REGEX =
-  /\b(web\s*sayt|website|web\s*site|sayt|web\s*app|ilova|loyiha|platforma|do['‘`]?kon|portfolio|landing|dashboard|crm|bot)\b/i;
+  /\b(web\s*sayt|website|web\s*site|sayt|web\s*app|ilova|loyiha|platforma|do['‘`]?kon|portfolio|landing|dashboard|crm|bot|saas|paas)\b/i;
+
+const EXPLICIT_DESKTOP_TARGET_REGEX =
+  /\b(terminal|powershell|bash|cmd|chrome|chromium|edge|explorer|notepad|mousepad|calculator|kalkulyator|desktop|ish\s*stoli|papka|folder|fayl|file|\.exe|\.mjs|\.ts|\.py|\.txt|\.pdf|c:\\|\/root\/|\/home\/|ovoz|volume|wifi|qulf|lock|unlock|o['‘`]?rnat|install|tozala|ko['‘`]?chir|move|copy|rename|delete|o['‘`]?chir)\b/i;
+
+export function classifyTaskDomain(goal: string): TaskDomain {
+  const clean = String(goal || '').trim();
+  if (
+    EXTERNAL_PLATFORM_REGEX.test(clean) &&
+    !/\b(faqat\s+lokal|local\s+server|node\.js\s+port|127\.0\.0\.1|localhost)\b/i.test(clean)
+  ) {
+    return 'web_automation';
+  }
+  if (BROAD_BUILD_GOAL_REGEX.test(clean) || /\b(kod|skript|script|api|server|dastur\s+(?:yoz|yarat|qil))\b/i.test(clean)) {
+    return 'build_local';
+  }
+  return 'desktop_ops';
+}
 
 export function shouldRequireClarification(goal: string): boolean {
   const clean = String(goal || '').trim();
   if (!clean) return false;
   const wordCount = clean.split(/\s+/).filter(Boolean).length;
+  const hasExternalTarget = EXTERNAL_PLATFORM_REGEX.test(clean);
+  const hasDesktopTarget = EXPLICIT_DESKTOP_TARGET_REGEX.test(clean);
+
+  // If user already named an external platform/URL with a goal (e.g. aistudio.google.com + app name)
+  // and at least ~6 words, run immediately instead of stalling on generic website questions.
+  if (hasExternalTarget && wordCount >= 6) {
+    return false;
+  }
+
+  // Direct OS / file / desktop action with explicit target doesn't need clarification unless ultra-short & ambiguous.
+  if (hasDesktopTarget && !BROAD_BUILD_GOAL_REGEX.test(clean) && wordCount >= 4) {
+    return false;
+  }
+
   const hasExplicitDetails =
-    /(rang|color|theme|bo['‘`]?lim|section|sahifa|page|nomi|brand|menu|katalog|narx|forma|login|api|database|port)/i.test(
+    /(rang|color|theme|bo['‘`]?lim|section|sahifa|page|nomi|nomli|brand|menu|katalog|narx|forma|login|auth|api|database|port|saas|paas|hayda|gemini|funksiy)/i.test(
       clean,
-    ) && wordCount >= 12;
+    ) && wordCount >= 11;
 
   if (BROAD_BUILD_GOAL_REGEX.test(clean) && !hasExplicitDetails) {
     return true;
   }
-  return wordCount <= 6;
+  return wordCount <= 5;
 }
 
-function buildFallbackClarificationQuestions(goal: string): TaskClarificationQuestion[] {
-  const lower = goal.toLowerCase();
-  if (/(sayt|web|site|landing|portfolio|do['‘`]?kon|shop|store)/i.test(lower)) {
+function buildFallbackClarificationQuestions(goal: string, domain: TaskDomain): TaskClarificationQuestion[] {
+  if (domain === 'web_automation') {
+    return [
+      {
+        id: 'target_scope',
+        question: 'Maqsadli saytda aynan qanday yakuniy natija olinishi kerak?',
+        options: [
+          'To‘liq ishlaydigan SaaS / PaaS darajasigacha yetkazish',
+          'Barcha so‘ralgan funksiyalarni bosqichma-bosqich kiritib tekshirish',
+          'Faqat asosiy sahifa va funksiyani yaratish',
+        ],
+        placeholder: 'Qo‘shimcha detal (nomi, model, bo‘limlar)...',
+      },
+      {
+        id: 'account_mode',
+        question: 'Brauzerda hisobga kirilganmi?',
+        options: [
+          'Ha, joriy Chrome/Edge profilida login bor',
+          'Yangi oyna ochib tekshir',
+        ],
+      },
+    ];
+  }
+
+  if (domain === 'build_local') {
     return [
       {
         id: 'site_type',
-        question: 'Qanday turdagi veb-sayt kerak?',
+        question: 'Qanday darajadagi veb-sayt yoki tizim kerak?',
         options: [
-          'Biznes / Vizitka sayt',
+          'To‘liq SaaS / PaaS (Auth, Dashboard, API, DB)',
+          'Biznes / Vizitka / Landing sayt',
           'Internet do‘kon (katalog va savat)',
-          'Portfolio / Shaxsiy sahifa',
-          'SaaS / Boshqaruv paneli',
+          'Admin boshqaruv paneli',
         ],
       },
       {
         id: 'brand_and_lang',
-        question: 'Sayt nomi (brend) va asosiy tili qanday bo‘lsin?',
+        question: 'Loyiha nomi (brend) va asosiy tili qanday bo‘lsin?',
         options: [
           'O‘zbek tilida, zamonaviy nom bilan',
           'Ingliz tilida',
           'O‘zbek va Ingliz tillarida',
         ],
-        placeholder: 'Masalan: "Lazzat Cafe" yoki kompaniya nomi...',
+        placeholder: 'Masalan: "ReelsFlow" yoki kompaniya nomi...',
       },
       {
         id: 'style_and_features',
-        question: 'Qaysi dizayn uslubi va asosiy bo‘limlar bo‘lsin?',
+        question: 'Qaysi dizayn uslubi va asosiy imkoniyatlar bo‘lsin?',
         options: [
-          'To‘q (Dark) zamonaviy va minimal',
-          'Yorug‘ (Light) toza va premium',
-          'Buyurtma/Aloqa formasi + Xizmatlar + Narxlar',
+          'To‘q (Dark) zamonaviy va premium',
+          'Yorug‘ (Light) toza va minimal',
+          'Foydalanuvchi kabineti + Analitika + Sozlamalar',
         ],
         placeholder: 'Qo‘shimcha istaklar (rang, tugmalar, API)...',
       },
@@ -138,30 +196,42 @@ function buildFallbackClarificationQuestions(goal: string): TaskClarificationQue
   return [
     {
       id: 'scope',
-      question: 'Bu vazifaning aniq maqsadi va natijasi qanday bo‘lishi kerak?',
+      question: 'Bu vazifa qaysi muhitda va qanday yakunlanishi kerak?',
       options: [
-        'To‘liq ishlaydigan Node.js loyiha + brauzerda ko‘rish',
-        'Tezkor prototip va skrinshot tekshiruvi',
+        'Hozirgi faol kompyuterda (Real PC / Linux) oxirigacha bajar',
+        'Natijani brauzer yoki ilova oynasida ochib ko‘rsat',
       ],
       placeholder: 'Aniq talab va detallarni yozing...',
-    },
-    {
-      id: 'constraints',
-      question: 'Dizayn yoki texnik talablar bormi?',
-      options: ['Standart zamonaviy dizayn', 'To‘q tema (Dark mode)', 'Yorug‘ tema (Light mode)'],
-      placeholder: 'Qo‘shimcha izoh...',
     },
   ];
 }
 
-function createInitialPlanSteps(customTitles?: string[]): TaskPlanStep[] {
-  const defaultTitles = [
-    'Loyiha fayllari va Node.js kodini yozish',
-    'Node.js serverda ishga tushirish va tekshirish',
-    'Brauzerda ochish va jonli skrinshot olish',
-    'O‘z-o‘zini baholash va kamchiliklarni tuzatish',
-    'Skrinshot bilan foydalanuvchi tasdig‘ini olish',
-  ];
+function createInitialPlanSteps(customTitles?: string[], domain: TaskDomain = 'build_local'): TaskPlanStep[] {
+  const defaultsByDomain: Record<TaskDomain, string[]> = {
+    web_automation: [
+      'Brauzer va maqsadli platformani tayyorlash',
+      'Vazifani platformada bosqichma-bosqich bajarish',
+      'Jarayon tugashini kutish va natijani sinash',
+      'To‘liq SaaS/PaaS sifatigacha yaxshilash va tekshirish',
+      'Jonli skrinshot bilan foydalanuvchi tasdig‘ini olish',
+    ],
+    build_local: [
+      'Arxitektura va to‘liq loyiha kodini yozish',
+      'Server/ilovani ishga tushirish va funksiyalarni tekshirish',
+      'Brauzerda ochish va jonli skrinshot olish',
+      'SaaS/PaaS sifati va kamchiliklarni tuzatish',
+      'Skrinshot bilan foydalanuvchi tasdig‘ini olish',
+    ],
+    desktop_ops: [
+      'Ishchi muhit va faol oynalarni tekshirish',
+      'Topshiriqdagi amallarni tizimda ketma-ket bajarish',
+      'Natijani amalda sinash va skrinshot olish',
+      'Vazifa oxiriga yetganini o‘z-o‘zidan baholash',
+      'Skrinshot bilan foydalanuvchi tasdig‘ini olish',
+    ],
+  };
+
+  const defaultTitles = defaultsByDomain[domain];
   const titles =
     Array.isArray(customTitles) && customTitles.length >= 3 ? customTitles.slice(0, 6) : defaultTitles;
   return titles.map((title, idx) => ({
@@ -172,8 +242,10 @@ function createInitialPlanSteps(customTitles?: string[]): TaskPlanStep[] {
 }
 
 function extractUrlFromText(text: string): string | undefined {
-  const match = text.match(/https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?[^\s"'<>)]*/i);
-  return match?.[0];
+  const localMatch = text.match(/https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?[^\s"'<>)]*/i);
+  if (localMatch?.[0]) return localMatch[0];
+  const webMatch = text.match(/https?:\/\/[^\s"'<>)]+/i);
+  return webMatch?.[0];
 }
 
 export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
@@ -253,18 +325,20 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
 
   async function analyzeClarification(
     goal: string,
+    domain: TaskDomain,
     userContext?: Partial<UserPersonalizationSettings> | null,
   ): Promise<ClarificationAnalysisResult> {
     const forceAsk = shouldRequireClarification(goal);
     try {
       const analysis = await deps.generateJson<ClarificationAnalysisResult>({
         systemInstruction:
-          'Sen J.A.R.V.I.S. avtonom task agentisan (shoh_tech yaratgan). Foydalanuvchi vazifasini tahlil qilib, kod yozishdan oldin aniqlashtiruvchi savollar kerakmi-yo‘qmi hal qil. ' +
-          'QOIDALAR: 1) Agar foydalanuvchi umumiy qilib "web sayt qil", "ilova yasab ber", "sayt kerak" kabi qisqa/umumiy topshiriq bersa, albatta needsClarification: true qaytarib, aniq qanday sayt/ilova, brend nomi, bo‘limlar, dizayn uslubi va tili haqida 2-4 ta qisqa o‘zbekcha savol va tezkor variantlar (options) ber. ' +
-          '2) Agar hamma talablar allaqachon batafsil berilgan bo‘lsa, needsClarification: false va 4-5 ta planTitles qaytar. ' +
+          'Sen J.A.R.V.I.S. universal avtonom task agentisan (shoh_tech yaratgan). Sening vazifang faqat kod yozish EMAS — kompyuter, brauzer, tashqi saytlar (masalan aistudio.google.com), dasturlar, fayllar va SaaS/PaaS loyihalargacha istalgan katta-kichik vazifani boshidan oxirigacha bajarish. ' +
+          'Foydalanuvchi vazifasini tahlil qilib, boshlashdan oldin aniqlashtiruvchi savollar kerakmi-yo‘qmi hal qil. ' +
+          'QOIDALAR: 1) Agar foydalanuvchi juda umumiy qilib "web sayt qil", "ilova yasab ber", "sayt kerak" kabi mavhum topshiriq bersa (tafsilotlarsiz), needsClarification: true qaytarib, 2-4 ta qisqa o‘zbekcha savol va tezkor variantlar (options) ber. ' +
+          '2) Agar foydalanuvchi aniq sayt/platforma (masalan aistudio.google.com da reelsflow SaaS yarat), aniq desktop amali yoki batafsil spetsifikatsiya bergan bo‘lsa, needsClarification: false va vazifa turiga mos 4-5 ta aniq planTitles qaytar! Tashqi sayt/desktop vazifa bo‘lsa "Node.js yozish" deb yozma — real harakat bosqichlarini yoz. ' +
           'Javob FAQAT JSON formatida: { "needsClarification": boolean, "summary": string, "questions": [{ "id": string, "question": string, "options": string[], "placeholder": string }], "planTitles": string[] }' +
           formatUserPersonalizationContext(userContext),
-        prompt: `Foydalanuvchi topshirig‘i: "${goal}"`,
+        prompt: `Vazifa turi: ${domain}\nFoydalanuvchi topshirig‘i: "${goal}"`,
       });
 
       const normalizedQuestions = Array.isArray(analysis.questions)
@@ -283,7 +357,7 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         return {
           needsClarification: true,
           summary: 'Aynan siz istagan natijani yaratish uchun bir nechta detalni aniqlashtirib olaylik, Janob:',
-          questions: buildFallbackClarificationQuestions(goal),
+          questions: buildFallbackClarificationQuestions(goal, domain),
         };
       }
 
@@ -291,16 +365,17 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         needsClarification: forceAsk ? true : Boolean(analysis.needsClarification && normalizedQuestions.length > 0),
         summary:
           analysis.summary?.trim() ||
-          'Loyihani boshlashdan oldin asosiy talablarni aniqlashtirib olaylik, Janob:',
-        questions: normalizedQuestions.length > 0 ? normalizedQuestions : buildFallbackClarificationQuestions(goal),
+          'Vazifani boshlashdan oldin asosiy talablarni aniqlashtirib olaylik, Janob:',
+        questions:
+          normalizedQuestions.length > 0 ? normalizedQuestions : buildFallbackClarificationQuestions(goal, domain),
         planTitles: analysis.planTitles,
       };
     } catch {
       if (forceAsk) {
         return {
           needsClarification: true,
-          summary: 'Qanday veb-sayt yoki loyiha kerakligini aniqlashtirib olaylik, Janob:',
-          questions: buildFallbackClarificationQuestions(goal),
+          summary: 'Aynan qanday natija kerakligini aniqlashtirib olaylik, Janob:',
+          questions: buildFallbackClarificationQuestions(goal, domain),
         };
       }
       return {
@@ -323,10 +398,10 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         passed: false,
         summary:
           extraNotes[0] ||
-          'Ekrandan skrinshot olib bo‘lmadi, shuning uchun vizual ko‘rinish tasdiqlanmadi.',
+          'Ekrandan skrinshot olib bo‘lmadi, shuning uchun natija amalda tasdiqlanmadi.',
         visualChecks: [],
         issuesFound: [
-          extraNotes[0] || 'Brauzer oynasidan skrinshot olinmadi (X11 yoki Real PC ulanishi kerak).',
+          extraNotes[0] || 'Ekrandan tasdiqlovchi skrinshot olinmadi (X11 yoki Real PC ulanishi kerak).',
         ],
         round: session.round,
         url: session.previewUrl,
@@ -335,18 +410,24 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
     }
 
     try {
+      const domainGuidance =
+        session.domain === 'web_automation'
+          ? 'TASHQI PLATFORMA / VEB-VAZIFA TEKSHIRUVI: Ekranda haqiqatan maqsadli sayt (masalan aistudio.google.com yoki foydalanuvchi aytgan platforma) ochilganmi? Agar login ekrani, captcha, bo‘sh sahifa, hali davom etayotgan loading/spinner, xatolik banneri yoki chala/oddiy natija ko‘rinsa, passed: false qo‘y va keyingi raundda nima bosish/kutish/davomiy prompt berish kerakligini issuesFound ga aniq yoz! Agar foydalanuvchi SaaS/PaaS darajasigacha yetkazishni so‘ragan bo‘lsa, yaratilgan ilova haqiqiy SaaS/PaaS darajasida to‘liq tayyor (auth/workspace/funksiyalar/preview) ekanini tekshir.'
+          : session.domain === 'build_local'
+            ? 'LOKAL LOYIHA TEKSHIRUVI: Ekranda yaratilgan veb-sayt/ilova haqiqatan chiroyli va to‘liq ko‘rinyaptimi (terminal, 404, oq sahifa yoki xato emasmi)? Agar SaaS/PaaS so‘ralgan bo‘lsa, asosiy kabinet, funksiyalar, ma‘lumotlar va dizayn to‘liq ko‘ringanini tekshir.'
+            : 'TIZIM / DESKTOP VAZIFA TEKSHIRUVI: Ekranda foydalanuvchi so‘ragan barcha amallar (ochilgan ilova, fayl natijasi, sozlama yoki bajarilgan amal izi) haqiqatan bajarilib yakunlanganmi?';
+
       const evalRes = await deps.generateJson<SelfEvaluationResult>({
         systemInstruction:
-          'Sen qat‘iy QA muhandisi va UI/UX dizayn tekshiruvchisan. Senga foydalanuvchining topshirig‘i, o‘zgartirilgan fayllar va ekrandan olingan HAQIQIY skrinshot beriladi. ' +
-          'Skrinshotga sinchiklab qara va halol baho ber: ' +
-          '1) Ekranda haqiqatan ham yaratilgan veb-sayt / ilova ko‘rinyaptimi (faqat bo‘sh desktop, terminal, 404 xato, oq sahifa yoki buzilgan maket emasmi)? ' +
-          '2) Dizayn chiroyli, matnlar o‘qiladigan va foydalanuvchi talabiga mosmi? ' +
-          'Agar sahifa ko‘rinmasa, xato chiqsa yoki jiddiy vizual nuqson bo‘lsa passed: false qo‘y va issuesFound ga aniq kamchiliklarni yoz. ' +
+          'Sen qat‘iy QA muhandisi va avtonom natija tekshiruvchisan. Senga foydalanuvchining topshirig‘i, o‘zgartirilgan fayllar, URL va ekrandan olingan HAQIQIY skrinshot beriladi. ' +
+          `Vazifa turi: ${session.domain}. ${domainGuidance} ` +
+          'Skrinshotga sinchiklab qara va halol baho ber: agar topshiriq hali chala bo‘lsa, yuklanayotgan bo‘lsa, xato chiqqan bo‘lsa yoki talab qilingan to‘liq darajaga (masalan SaaS/PaaS) yetmagan bo‘lsa passed: false qo‘y va issuesFound ga keyingi qadamda aynan nima qilish kerakligini yoz. ' +
           'Javob FAQAT JSON: { "passed": boolean, "summary": string, "visualChecks": string[], "issuesFound": string[] }',
         prompt:
           `Foydalanuvchi talabi:\n${session.enrichedSpec}\n\n` +
-          `O‘zgartirilgan fayllar: ${session.filesChanged.join(', ') || 'aniqlanmadi'}\n` +
-          `Preview URL: ${session.previewUrl || 'aniqlanmadi'}\n` +
+          `Vazifa raundi: ${session.round}/${session.maxRounds}\n` +
+          `O‘zgartirilgan fayllar: ${session.filesChanged.join(', ') || 'yo‘q (GUI/brauzer vazifasi)'}\n` +
+          `Faol URL: ${session.previewUrl || 'aniqlanmadi'}\n` +
           `Agent hisoboti: ${roundSummary}`,
         image: { data: screenshot.data, mimeType: screenshot.mimeType },
         signal: session.abortController?.signal,
@@ -362,8 +443,8 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         summary:
           evalRes.summary?.trim() ||
           (passed
-            ? 'Skrinshot tekshiruvida veb-sayt brauzerda to‘g‘ri va chiroyli aks etgani tasdiqlandi.'
-            : 'Skrinshotda kamchiliklar aniqlandi — qayta tuzatish kerak.'),
+            ? 'Skrinshot tekshiruvida vazifa talab darajasida bajarilgani tasdiqlandi.'
+            : 'Vazifa hali to‘liq tugamagan yoki kamchiliklar mavjud — davom ettirilmoqda.'),
         visualChecks: Array.isArray(evalRes.visualChecks) ? evalRes.visualChecks.map(String) : [],
         issuesFound: Array.isArray(evalRes.issuesFound) ? evalRes.issuesFound.map(String) : [],
         round: session.round,
@@ -372,16 +453,16 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
       };
     } catch (err) {
       const info = classifyUpstreamFailure(err);
-      if (info.transientRetryable && (session.filesChanged.length > 0 || session.previewUrl)) {
+      if (info.transientRetryable && (session.filesChanged.length > 0 || session.previewUrl || screenshot.data)) {
         return {
           passed: true,
           summary:
-            'Kod yozildi, server ishga tushirildi va ekrandan skrinshot olindi. AI vizual baholash xizmati hozir vaqtincha band (503) bo‘lgani uchun skrinshotni ko‘rib tasdiqlashingiz mumkin.',
+            'Vazifa amallari bajarildi va ekrandan skrinshot olindi. AI vizual baholash xizmati hozir vaqtincha band (503) bo‘lgani uchun skrinshotni ko‘rib tasdiqlashingiz mumkin.',
           visualChecks: [
             session.filesChanged.length > 0
               ? `${session.filesChanged.length} ta fayl yaratildi/yangilandi`
-              : 'Loyiha fayllari tayyor',
-            session.previewUrl ? `Ishga tushirilgan URL: ${session.previewUrl}` : 'Node.js tekshirildi',
+              : 'Tizim / brauzer amallari bajarildi',
+            session.previewUrl ? `Faol URL: ${session.previewUrl}` : 'Ish jarayoni tekshirildi',
             'Ekrandan tasdiqlovchi skrinshot olindi',
           ],
           issuesFound: [],
@@ -404,6 +485,70 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
     }
   }
 
+  function buildTaskSystemPrompt(
+    session: InternalTaskSession,
+    env: ReturnType<typeof getActiveScreenEnvironment>,
+    isWindows: boolean,
+  ): string {
+    const baseIdentity =
+      'Sen J.A.R.V.I.S. — shoh_tech yaratgan universal avtonom agentisan. ' +
+      `Hozirgi faol muhit: ${env.screenInfo}. `;
+
+    const realPcRules = isWindows
+      ? 'REAL WINDOWS 10 PRO QOIDALARI:\n' +
+        '- Haqiqiy Windows PC ulangan. `window_list()` bilan ochiq oynalarni ko‘r, `window_control(action: "focus" | "maximize", title: "...")` bilan kerakli oynani oldinga chiqar.\n' +
+        '- `browser_navigate(url)` foydalanuvchining haqiqiy Chrome/Edge profilini ochadi (login sessiyalar, Google hisob saqlanadi).\n' +
+        '- `desktop_click` / `desktop_drag` / `desktop_scroll` da koordinatalarni 0..1000 oralig‘ida ber. Yozishdan oldin albatta maqsadli maydonni bosib focus ber.\n' +
+        '- `desktop_key` da `Ctrl+L`, `Ctrl+T`, `Ctrl+A`, `Ctrl+V`, `Enter`, `Escape`, `F5`, `Alt+Tab` to‘liq ishlaydi. `desktop_type` har qanday Unicode/o‘zbekcha matnni to‘g‘ri kiritadi.\n'
+      : 'LINUX DESKTOP MUHIT QOIDALARI:\n' +
+        '- Linux X11 muhitidasan (`/root/Projects/...`, `bash`, `Chromium`).\n' +
+        '- Koordinatalarni 0..1000 oralig‘ida ber.\n';
+
+    if (session.domain === 'web_automation') {
+      return (
+        baseIdentity +
+        realPcRules +
+        'VAZIFA TURI: TASHQI PLATFORMADA / BRAUZERDA AVTONOM ISHLASH (MASALAN aistudio.google.com, GITHUB, VERCEL VA H.K.).\n' +
+        'MAJBURIY ISH TARTIBI:\n' +
+        '1) Kod fayli yozib o‘tirma (agar foydalanuvchi mahalliy kod so‘ramagan bo‘lsa) — to‘g‘ridan-to‘g‘ri brauzerda bajar! `browser_navigate` bilan kerakli saytga o‘t (masalan `https://aistudio.google.com`), `window_control(action: "maximize", title: "Chrome")` yoki `"Edge"` chaqir, `wait(ms: 3000)` kutib `desktop_screenshot()` ol.\n' +
+        '2) Ekranni ko‘rib: agar `aistudio.google.com` yoki boshqa saytda model tanlash ("Gemini 4" / "Build" / app yaratish bo‘limi), nom berish ("ReelsFlow"), katta prompt yozish kerak bo‘lsa:\n' +
+        '   - Kerakli tugma/maydonni aniq 0..1000 koordinata bilan bos (`desktop_click`).\n' +
+        '   - Prompt yozganda qisqa gap bilan cheklanma — **to‘liq SaaS/PaaS darajasidagi batafsil prompt** yoz (authentikatsiya, ma‘lumotlar bazasi/persistence, workspace/editor, billing/planlar, analytics, API, responsive premium UI, xatoliklarsiz build).\n' +
+        '   - Yuborish tugmasini bos yoki `Enter`/`Ctrl+Enter` yubor.\n' +
+        '3) AI yoki sayt generatsiya qilayotgan bo‘lsa, `wait(ms: 8000..15000)` kutib `desktop_screenshot()` bilan jarayon tugashini kuzat! Hali tugamagan ("Generating..." / spinner) holatda aslo to‘xtama.\n' +
+        '4) Birinchi versiya chiqqach, preview va UI ni `desktop_screenshot()` bilan tekshir: agar chala joyi bo‘lsa, xatolik chiqsa yoki SaaS/PaaS darajasiga (auth, DB, dashboard, eksport/API, responsive dizayn) yetmagan bo‘lsa, o‘sha saytning o‘zida **davomiy yaxshilash promptlari** yuborib, to‘liq production darajasiga olib chiq!\n' +
+        '5) Yakunda haqiqiy ishlayotgan natija skrinshotda aniq ko‘rinsin va o‘zbek tilida qisqa hisobot ber.' +
+        formatUserPersonalizationContext(session.userContext)
+      );
+    }
+
+    if (session.domain === 'build_local') {
+      return (
+        baseIdentity +
+        realPcRules +
+        'VAZIFA TURI: LOKAL DASTURIY TA‘MINOT / VEB-ILOVA / SAAS / PAAS YARATISH.\n' +
+        'MAJBURIY ISH TARTIBI:\n' +
+        '1) Loyihani alohida papkada yarat (Linuxda `/root/Projects/<app-name>/`, Windowsda Desktop ichidagi papkada).\n' +
+        '2) Agar foydalanuvchi SaaS yoki PaaS darajasini so‘rasa, oddiy bitta HTML sahifa bilan cheklanma: haqiqiy server (`server.mjs` yoki to‘liq stack), autentifikatsiya, ma‘lumotlarni saqlash (JSON/SQLite), boshqaruv paneli (dashboard), REST API endpointlar, real interaktiv oqimlar va zamonaviy responsive UI yarat.\n' +
+        '3) `node --check` bilan sintaksisni tekshir, band portni tozalab serverni `background: true` bilan ishga tushir va `curl`/HTTP so‘rov bilan backend ham, sahifa ham 200 OK berishini tekshir.\n' +
+        '4) `browser_navigate` bilan ochib `wait(ms: 2500)` kut, `window_control(action: "maximize")` qil va `desktop_screenshot()` bilan ko‘zdan kechir!\n' +
+        '5) Agar skrinshotda xato, 404, bo‘sh joy yoki chala funksionallik bo‘lsa, darhol tuzatib qayta ishga tushir va yana `desktop_screenshot()` ol.' +
+        formatUserPersonalizationContext(session.userContext)
+      );
+    }
+
+    return (
+      baseIdentity +
+      realPcRules +
+      'VAZIFA TURI: UNIVERSAL TIZIM / DESKTOP / FAYL / ILOVA VAZIFASI.\n' +
+      'MAJBURIY ISH TARTIBI:\n' +
+      '1) Kod yozish shart emas (agar topshiriq buni talab qilmasa). Kerakli ilova, fayl, terminal/PowerShell yoki brauzer vositalaridan (`open_app`, `run_powershell`/`run_bash`, `file_list`/`file_read`/`file_write`, `window_list`, `window_control`, `desktop_click`, `desktop_type`, `desktop_key`, `browser_navigate`) foydalan.\n' +
+      '2) Har bir katta-kichik qadamni oxirigacha yetkaz — chala qoldirma, buyruq natijasini tekshir.\n' +
+      '3) Yakunda albatta `desktop_screenshot()` olib, vazifa haqiqatan ham amalda bajarilganini tasdiqla va o‘zbek tilida qisqa hisobot ber.' +
+      formatUserPersonalizationContext(session.userContext)
+    );
+  }
+
   async function runAutonomousLoop(
     session: InternalTaskSession,
     onEvent?: (event: JarvisTaskStreamEvent) => void,
@@ -421,9 +566,6 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
     session.abortController = new AbortController();
     const signal = session.abortController.signal;
 
-    const env = deps.getScreenEnv();
-    const isWindows = env.target === 'real-win10' && env.realStatus.connected;
-
     let roundIssues: string[] = [];
 
     try {
@@ -432,6 +574,9 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
           throw new Error('Vazifa foydalanuvchi tomonidan bekor qilindi.');
         }
 
+        const env = deps.getScreenEnv();
+        const isWindows = env.target === 'real-win10' && env.realStatus.connected;
+
         session.round = attempt;
         setStepStatus(session, 0, 'in_progress', `Raund ${attempt}`, onEvent);
         setPhase(
@@ -439,83 +584,112 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
           'executing',
           onEvent,
           attempt === 1
-            ? 'Kod yozish va Node.js muhitida ishga tushirish boshlandi...'
-            : `O‘z-o‘zini yaxshilash raundi #${attempt}: aniqlangan kamchiliklar tuzatilmoqda...`,
+            ? session.domain === 'web_automation'
+              ? 'Brauzer va maqsadli platformada avtonom ish boshlandi...'
+              : session.domain === 'desktop_ops'
+                ? 'Tizimda vazifani bosqichma-bosqich bajarish boshlandi...'
+                : 'Loyiha arxitekturasi va kodni ishga tushirish boshlandi...'
+            : `Davomiy yaxshilash raundi #${attempt}: vazifa oxiriga yetkazilmoqda...`,
         );
 
         let toolActionSeq = 0;
-        let lastEditSeq = 0;
+        let lastMutatingSeq = 0;
         let lastScreenshotSeq = 0;
-        let sawServerOrRun = false;
+        let sawExecutionStep = false;
         let sawBrowserOpen = false;
         const roundNotes: string[] = [];
 
         const handleToolExecuted: ToolExecutionCallback = ({ name, args, result, error }) => {
           toolActionSeq += 1;
 
+          const mutatingTools = new Set([
+            'file_write',
+            'file_delete',
+            'run_bash',
+            'run_powershell',
+            'browser_navigate',
+            'open_app',
+            'desktop_click',
+            'desktop_drag',
+            'desktop_type',
+            'desktop_key',
+            'window_control',
+            'unlock_pc',
+          ]);
+
+          if (mutatingTools.has(name)) {
+            lastMutatingSeq = toolActionSeq;
+          }
+
           if (name === 'file_write' || name === 'file_delete') {
-            lastEditSeq = toolActionSeq;
             if (typeof args.path === 'string' && !session.filesChanged.includes(args.path)) {
               session.filesChanged.push(args.path);
             }
             pushTimeline(session, 'tool', `${name}: ${String(args.path || '')}`);
           } else if (name === 'run_bash' || name === 'run_powershell') {
-            sawServerOrRun = true;
+            sawExecutionStep = true;
             const cmdStr = String(args.command || '');
             const maybeUrl =
               extractUrlFromText(cmdStr) || extractUrlFromText(result?.responsePayload.output || '');
             if (maybeUrl) session.previewUrl = maybeUrl;
             setStepStatus(session, 1, 'in_progress', cmdStr.slice(0, 60), onEvent);
-            pushTimeline(session, 'tool', `Server/Buyruq: ${cmdStr.slice(0, 72)}`);
+            pushTimeline(session, 'tool', `Buyruq: ${cmdStr.slice(0, 72)}`);
           } else if (name === 'browser_navigate') {
             sawBrowserOpen = true;
+            sawExecutionStep = true;
             if (typeof args.url === 'string' && args.url.trim()) {
               session.previewUrl = args.url.trim();
             }
-            setStepStatus(session, 2, 'in_progress', session.previewUrl, onEvent);
-            pushTimeline(session, 'tool', `Brauzer ochildi: ${session.previewUrl || ''}`);
-          } else if (name === 'desktop_screenshot' || name === 'desktop_click') {
-            const img = result?.images?.[0];
-            if (img?.data) {
-              lastScreenshotSeq = toolActionSeq;
-              const shot: TaskScreenshotProof = {
-                data: img.data,
-                mimeType: img.mimeType || 'image/jpeg',
-                timestamp: Date.now(),
-                caption: `Raund #${attempt} · ${session.previewUrl || 'Ekran tasviri'}`,
-              };
-              session.latestScreenshot = shot;
-              setStepStatus(session, 2, 'done', 'Skrinshot olindi', onEvent);
-              onEvent?.({ type: 'screenshot', screenshot: shot });
+            setStepStatus(session, 1, 'in_progress', session.previewUrl, onEvent);
+            pushTimeline(session, 'tool', `Brauzer: ${session.previewUrl || ''}`);
+          } else if (name === 'open_app' || name === 'window_control') {
+            sawExecutionStep = true;
+            const label = String(args.app || args.title || args.action || name);
+            setStepStatus(session, 1, 'in_progress', label.slice(0, 50), onEvent);
+            pushTimeline(session, 'tool', `${name}: ${label}`);
+          } else if (name === 'desktop_type') {
+            sawExecutionStep = true;
+            const preview = String(args.text || '').slice(0, 48);
+            pushTimeline(session, 'tool', `Matn kiritildi: ${preview}${String(args.text || '').length > 48 ? '...' : ''}`);
+          } else if (name === 'desktop_key') {
+            sawExecutionStep = true;
+            pushTimeline(session, 'tool', `Tugma: ${String(args.key || '')}`);
+          } else if (name === 'desktop_click' || name === 'desktop_drag') {
+            sawExecutionStep = true;
+            pushTimeline(session, 'tool', `${name} (${String(args.x ?? args.startX ?? '')},${String(args.y ?? args.startY ?? '')})`);
+          }
+
+          const img = result?.images?.[0];
+          if (img?.data) {
+            lastScreenshotSeq = toolActionSeq;
+            const shot: TaskScreenshotProof = {
+              data: img.data,
+              mimeType: img.mimeType || 'image/jpeg',
+              timestamp: Date.now(),
+              caption: `Raund #${attempt} · ${session.previewUrl || 'Ekran tasviri'}`,
+            };
+            session.latestScreenshot = shot;
+            setStepStatus(session, 2, 'done', 'Skrinshot olindi', onEvent);
+            onEvent?.({ type: 'screenshot', screenshot: shot });
+            if (name === 'desktop_screenshot') {
               pushTimeline(session, 'tool', 'Ekrandan tasdiqlovchi skrinshot olindi');
-            } else if (error) {
-              roundNotes.push(error);
             }
+          } else if (error) {
+            roundNotes.push(error);
           }
         };
 
-        const taskSystemPrompt =
-          'Sen J.A.R.V.I.S. — shoh_tech yaratgan mustaqil avtonom dasturchi va tizim agentisan. ' +
-          `Hozirgi faol muhit: ${env.screenInfo}. ` +
-          'MAJBURIY AVTONOM ISH TARTIBI:\n' +
-          '1) Loyihani alohida papkada yoz (masalan Linuxda `/root/Projects/web-app/` ichida). Veb-sayt uchun tashqi npm paketlarga bog‘lanmaydigan toza va tezkor Node.js server (`server.mjs`, `node:http` yordamida HTML/CSS/JS va kerakli API endpointlarni beradigan) yozish eng ishonchli usul.\n' +
-          '2) Kod sifati yuqori bo‘lsin: zamonaviy, responsive CSS, chiroyli tipografiya, ishlaydigan interaktiv JavaScript funksiyalar.\n' +
-          '3) `run_bash` (yoki Windowsda `run_powershell`) bilan `node --check server.mjs` tekshir, eski band port bo‘lsa tozalab Node.js serverni `background: true` bilan ishga tushir (masalan 3250..3299 portda), va `curl -sSf http://127.0.0.1:<port>/` bilan server haqiqatan javob berayotganini tasdiqla.\n' +
-          '4) `browser_navigate(url: "http://127.0.0.1:<port>/")` bilan brauzerda och, `wait(ms: 2500)` kut.\n' +
-          '5) ALBATTA `desktop_screenshot()` chaqirib ekranda sahifa qanday ko‘rinayotganini ko‘zing bilan tekshir!\n' +
-          '6) Agar skrinshotda sahifa ochilmagan bo‘lsa, xato chiqsa yoki dizayn yomon ko‘rinsa, hozirning o‘zida kodni tuzat, serverni qayta ishga tushir va yana `desktop_screenshot()` ol!\n' +
-          '7) Yakunda foydalanuvchiga o‘zbek tilida qisqa va aniq hisobot ber: qaysi fayllar yaratildi/o‘zgartirildi, Node.js URL qaysi va skrinshotda nima ko‘rindi.' +
-          formatUserPersonalizationContext(session.userContext);
+        const taskSystemPrompt = buildTaskSystemPrompt(session, env, isWindows);
 
         const roundPrompt = [
           `ASOSIY TOPSHIRIQ:\n${session.enrichedSpec}`,
           userRevisionFeedback ? `FOYDALANUVCHI SO‘RAGAN YANGI O‘ZGARISH:\n${userRevisionFeedback}` : '',
           roundIssues.length > 0
-            ? `OLDINGI TEKSHIRUVDA ANIQLANGAN KAMCHILIKLAR (BULARNI TUZAT):\n- ${roundIssues.join('\n- ')}`
+            ? `OLDINGI TEKSHIRUVDA ANIQLANGAN KAMCHILIKLAR / KEYINGI BOSQICH (BULARNI OXIRIGACHA BAJAR):\n- ${roundIssues.join('\n- ')}`
             : '',
           isWindows
-            ? 'Eslatma: Haqiqiy Windows PC ulangan, loyiha papkasini Desktop ichida yarat va Node.js ni run_powershell orqali ishga tushir.'
-            : 'Eslatma: Linux X11 muhitidasan (/root/Projects/...), serverni background: true bilan ishga tushirib Chromiumda och va desktop_screenshot() bilan tekshir.',
+            ? 'Muhit: Haqiqiy Windows 10 Pro PC ulangan — brauzer (login qilingan profil), oynalar, PowerShell va fayl tizimi to‘liq ishlaydi.'
+            : 'Muhit: Linux X11 desktop (/root/Projects/...), bash, Node.js va Chromium mavjud.',
         ]
           .filter(Boolean)
           .join('\n\n');
@@ -530,17 +704,17 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
           }
 
           const resumeContext =
-            tAttempt > 1 && (session.filesChanged.length > 0 || session.previewUrl)
-              ? `\n\nDAVOM ETTIRISH HOLATI (oldingi urinishdan): Yaratilgan fayllar: ${session.filesChanged.join(', ') || 'yo‘q'}. Preview URL: ${session.previewUrl || 'hali yo‘q'}. Qolgan qismini yakunlab, brauzer va desktop_screenshot() bilan tekshir.`
+            tAttempt > 1 && (session.filesChanged.length > 0 || session.previewUrl || roundIssues.length > 0)
+              ? `\n\nDAVOM ETTIRISH HOLATI (oldingi urinishdan): Fayllar: ${session.filesChanged.join(', ') || 'yo‘q'}. Faol URL: ${session.previewUrl || 'yo‘q'}. Qolgan qismini yakunlab, natijani desktop_screenshot() bilan tekshir.`
               : '';
 
           try {
             roundRes = await deps.runAgentRound({
               prompt: `${roundPrompt}${resumeContext}`,
               systemInstruction: taskSystemPrompt,
-              activeFrame: session.latestScreenshot
+              activeFrame: env.activeFrame || (session.latestScreenshot
                 ? { data: session.latestScreenshot.data, mimeType: session.latestScreenshot.mimeType }
-                : env.activeFrame,
+                : null),
               screenW: env.screenW,
               screenH: env.screenH,
               maxToolSteps: MAX_TASK_TOOL_STEPS,
@@ -581,14 +755,20 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
           throw new Error('AI agent javob bera olmadi.');
         }
 
-        setStepStatus(session, 0, 'done', `${session.filesChanged.length} ta fayl`, onEvent);
-        if (sawServerOrRun) {
-          setStepStatus(session, 1, 'done', session.previewUrl || 'Node.js ishga tushdi', onEvent);
+        setStepStatus(
+          session,
+          0,
+          'done',
+          session.filesChanged.length > 0 ? `${session.filesChanged.length} ta fayl` : `Raund #${attempt}`,
+          onEvent,
+        );
+        if (sawExecutionStep) {
+          setStepStatus(session, 1, 'done', session.previewUrl || 'Amallar bajarildi', onEvent);
         }
 
-        // Programmatic Proof Guard: ALWAYS ensure a fresh screenshot exists AFTER the last file edit
-        if (lastEditSeq > lastScreenshotSeq || !session.latestScreenshot) {
-          setPhase(session, 'verifying', onEvent, 'O‘zgarishdan keyingi majburiy skrinshot olinmoqda...');
+        // Programmatic Proof Guard: ALWAYS ensure a fresh screenshot exists AFTER the last mutating action
+        if (lastMutatingSeq > lastScreenshotSeq || !session.latestScreenshot) {
+          setPhase(session, 'verifying', onEvent, 'Oxirgi amaldan keyingi majburiy skrinshot olinmoqda...');
           try {
             if (!sawBrowserOpen && session.previewUrl) {
               await deps.execTool('browser_navigate', { url: session.previewUrl }, env.screenW, env.screenH);
@@ -606,7 +786,7 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
               session.latestScreenshot = proof;
               setStepStatus(session, 2, 'done', 'Skrinshot olindi', onEvent);
               onEvent?.({ type: 'screenshot', screenshot: proof });
-              pushTimeline(session, 'tool', 'O‘zgarishdan keyingi skrinshot olindi');
+              pushTimeline(session, 'tool', 'Oxirgi amaldan keyingi skrinshot olindi');
             } else {
               roundNotes.push(forcedShot.responsePayload.output || 'Skrinshotda rasm qaytmadi');
             }
@@ -615,8 +795,8 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
           }
         }
 
-        // Stage 4: Autonomous Visual Self-Evaluation
-        setStepStatus(session, 3, 'in_progress', 'Skrinshot tahlil qilinmoqda', onEvent);
+        // Autonomous Visual Self-Evaluation
+        setStepStatus(session, 3, 'in_progress', 'Natija tahlil qilinmoqda', onEvent);
         setPhase(session, 'verifying', onEvent, 'J.A.R.V.I.S. olingan skrinshot asosida natijaga baho bermoqda...');
 
         const evaluation = await evaluateScreenshot(
@@ -631,7 +811,7 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         pushTimeline(
           session,
           'evaluation',
-          `${evaluation.passed ? 'Baho: O‘tdi' : 'Baho: Qayta tuzatish kerak'} — ${evaluation.summary}`,
+          `${evaluation.passed ? 'Baho: O‘tdi' : 'Baho: Davom ettirish kerak'} — ${evaluation.summary}`,
         );
 
         if (evaluation.passed || attempt === session.maxRounds) {
@@ -639,21 +819,22 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
             session,
             3,
             evaluation.passed ? 'done' : 'failed',
-            evaluation.passed ? 'Vizual tekshiruvdan o‘tdi' : 'Maksimal urinish tugadi',
+            evaluation.passed ? 'Sifat tekshiruvidan o‘tdi' : 'Maksimal urinish tugadi',
             onEvent,
           );
-          setStepStatus(session, 4, 'in_progress', 'Tasdiqlash kutilmoqda', onEvent);
+          const approvalStepIdx = Math.max(0, session.plan.length - 1);
+          setStepStatus(session, approvalStepIdx, 'in_progress', 'Tasdiqlash kutilmoqda', onEvent);
 
           const approvalSummary =
             roundRes.reply?.trim() ||
             evaluation.summary ||
-            'O‘zgarishlar bajarildi va skrinshot orqali tekshirildi.';
+            'Vazifa bajarildi va skrinshot orqali tekshirildi.';
           session.finalSummary = approvalSummary;
           setPhase(
             session,
             'awaiting_approval',
             onEvent,
-            'Skrinshot olindi va tekshirildi. Iltimos, natijani tasdiqlang yoki o‘zgartirish so‘rang.',
+            'Skrinshot olindi va tekshirildi. Iltimos, natijani tasdiqlang yoki davomiy o‘zgartirish so‘rang.',
           );
           onEvent?.({
             type: 'approval_required',
@@ -666,13 +847,13 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
           return toPublicState(session);
         }
 
-        // Autonomous critique found issues & we have rounds remaining -> loop again!
+        // Autonomous critique found remaining work & we have rounds left -> keep going!
         roundIssues = evaluation.issuesFound.length > 0 ? evaluation.issuesFound : [evaluation.summary];
-        setStepStatus(session, 3, 'in_progress', `Tuzatish kerak (${roundIssues.length} ta)`, onEvent);
+        setStepStatus(session, 3, 'in_progress', `Davom ettirilmoqda (${roundIssues.length} ta band)`, onEvent);
         pushTimeline(
           session,
           'info',
-          `Natija yetarli emas — agent mustaqil ravishda qayta tuzatmoqda (${attempt}/${session.maxRounds})...`,
+          `Vazifa hali to‘liq yakunlanmagan — agent mustaqil ravishda davom ettirmoqda (${attempt}/${session.maxRounds})...`,
         );
       }
 
@@ -717,10 +898,12 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
 
       pruneOldSessions();
       const id = `task-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const domain = classifyTaskDomain(cleanGoal);
       const session: InternalTaskSession = {
         id,
         goal: cleanGoal,
         enrichedSpec: cleanGoal,
+        domain,
         phase: 'clarifying',
         round: 0,
         maxRounds: MAX_AUTONOMOUS_ROUNDS,
@@ -733,10 +916,10 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         userContext,
       };
       sessions.set(id, session);
-      pushTimeline(session, 'info', `Yangi vazifa qabul qilindi: "${cleanGoal}"`);
+      pushTimeline(session, 'info', `Yangi vazifa qabul qilindi (${domain}): "${cleanGoal}"`);
       onEvent?.({ type: 'snapshot', task: toPublicState(session) });
 
-      const analysis = await analyzeClarification(cleanGoal, userContext);
+      const analysis = await analyzeClarification(cleanGoal, domain, userContext);
       if (analysis.needsClarification) {
         session.clarificationSummary = analysis.summary;
         session.questions = analysis.questions;
@@ -751,7 +934,7 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         return toPublicState(session);
       }
 
-      session.plan = createInitialPlanSteps(analysis.planTitles);
+      session.plan = createInitialPlanSteps(analysis.planTitles, domain);
       onEvent?.({ type: 'plan', plan: session.plan.map((p) => ({ ...p })) });
       return runAutonomousLoop(session, onEvent);
     },
@@ -796,19 +979,21 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
           answerLines.length > 0
             ? `${session.goal}\n\nAniqlashtirilgan talablar:\n- ${answerLines.join('\n- ')}`
             : session.goal;
+        session.domain = classifyTaskDomain(session.enrichedSpec);
         session.questions = [];
-        session.plan = createInitialPlanSteps();
+        session.plan = createInitialPlanSteps(undefined, session.domain);
         pushTimeline(session, 'info', 'Talablar tasdiqlandi. Avtonom bajarish boshlanmoqda...');
         onEvent?.({ type: 'plan', plan: session.plan.map((p) => ({ ...p })) });
         return runAutonomousLoop(session, onEvent);
       }
 
       if (payload.action === 'approve') {
-        setStepStatus(session, 4, 'done', 'Foydalanuvchi tasdiqladi', onEvent);
+        const approvalStepIdx = Math.max(0, session.plan.length - 1);
+        setStepStatus(session, approvalStepIdx, 'done', 'Foydalanuvchi tasdiqladi', onEvent);
         session.phase = 'completed';
         const doneMsg =
-          session.finalSummary || 'Barcha o‘zgarishlar foydalanuvchi tomonidan tasdiqlandi, Janob.';
-        pushTimeline(session, 'approval', 'Foydalanuvchi o‘zgarishni tasdiqladi.');
+          session.finalSummary || 'Vazifa foydalanuvchi tomonidan tasdiqlandi va yakunlandi, Janob.';
+        pushTimeline(session, 'approval', 'Foydalanuvchi natijani tasdiqladi.');
         onEvent?.({ type: 'completed', summary: doneMsg, task: toPublicState(session) });
         onEvent?.({ type: 'snapshot', task: toPublicState(session) });
         return toPublicState(session);
@@ -865,13 +1050,22 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         }
         session.revisionNotes.push(feedback);
         session.enrichedSpec = `${session.enrichedSpec}\n\nQo‘shimcha o‘zgartirish: ${feedback}`;
-        session.plan = createInitialPlanSteps([
-          `O‘zgartirish kiritish: ${feedback.slice(0, 48)}`,
-          'Node.js serverni qayta ishga tushirish',
-          'Brauzerda yangilab skrinshot olish',
-          'O‘zgarishni vizual tekshirish',
-          'Yangi natija uchun tasdiqlash',
-        ]);
+        const middleStep =
+          session.domain === 'web_automation'
+            ? 'Platformada davomiy yaxshilash va tekshirish'
+            : session.domain === 'desktop_ops'
+              ? 'Tizimda o‘zgartirish amallarini bajarish'
+              : 'Serverni qayta ishga tushirish va tekshirish';
+        session.plan = createInitialPlanSteps(
+          [
+            `O‘zgartirish kiritish: ${feedback.slice(0, 48)}`,
+            middleStep,
+            'Natijani yangilab skrinshot olish',
+            'O‘zgarishni vizual tekshirish',
+            'Yangi natija uchun tasdiqlash',
+          ],
+          session.domain,
+        );
         pushTimeline(session, 'info', `Yangi o‘zgartirish so‘raldi: "${feedback}"`);
         onEvent?.({ type: 'plan', plan: session.plan.map((p) => ({ ...p })) });
         return runAutonomousLoop(session, onEvent, feedback);
