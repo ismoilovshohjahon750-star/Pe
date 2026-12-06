@@ -42,6 +42,12 @@ import {
   searchCloudKnowledge,
 } from './src/server/jarvisMemory.ts';
 import { defaultTaskManager } from './src/server/jarvisTask.ts';
+import {
+  getVpsSystemStats,
+  getTunnelStatus,
+  startCloudflareTunnel,
+  stopCloudflareTunnel,
+} from './src/server/vpsManager.ts';
 import { getSettingsKeys, saveSettingsKeys } from './src/server/settingsManager.ts';
 import {
   checkUnlockRateLimit,
@@ -925,6 +931,41 @@ async function startServer() {
       res.json(desktopStore.fsDelete(winPath));
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/vps/stats', (_req, res) => {
+    try {
+      res.json(getVpsSystemStats());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/vps/tunnel', (_req, res) => {
+    try {
+      res.json(getTunnelStatus());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/vps/tunnel/start', async (req, res) => {
+    try {
+      const port = Number(req.body?.port || 3000);
+      const status = await startCloudflareTunnel(port);
+      res.json(status);
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/vps/tunnel/stop', (_req, res) => {
+    try {
+      stopCloudflareTunnel();
+      res.json(getTunnelStatus());
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
     }
   });
 

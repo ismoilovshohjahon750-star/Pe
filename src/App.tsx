@@ -9,6 +9,7 @@ import { SettingsModal } from './components/SettingsModal.tsx';
 import { SiteAuthGate, type AuthSuccessPayload } from './components/SiteAuthGate.tsx';
 import { RealLinuxView } from './components/RealLinuxView.tsx';
 import { RealWin10View } from './components/RealWin10View.tsx';
+import { VpsCockpit } from './components/VpsCockpit.tsx';
 import type {
   AuthenticatedOperator,
   UserPersonalizationSettings,
@@ -654,38 +655,7 @@ export default function App() {
             onOpenPcModal={() => setPcModalOpen(true)}
           />
         ) : (
-          <RealLinuxView
-            status={linuxStatus}
-            frame={linuxFrame}
-            allowRotate={!jarvisOpen}
-            onClickAt={(x, y, button) => sendWs({ type: 'user:linux_click', x, y, button })}
-            onScrollAt={(x, y, deltaY) => sendWs({ type: 'user:linux_scroll', x, y, deltaY })}
-            onTypeText={(text, enter) => sendWs({ type: 'user:linux_type', text, enter })}
-            onPressKey={(key) => sendWs({ type: 'user:linux_key', key })}
-            registerAudioHandler={(fn) => {
-              linuxAudioHandlerRef.current = fn;
-            }}
-            onSpeakerToggle={(enabled) => {
-              linuxSpeakerEnabledRef.current = enabled;
-              sendWs({ type: 'user:linux_audio_subscribe', enabled });
-            }}
-            onMicStateChange={(enabled) => {
-              linuxMicEnabledRef.current = enabled;
-              sendWs({ type: 'user:linux_mic_state', enabled });
-            }}
-            onMicAudio={(data) => {
-              sendWs({ type: 'user:linux_mic_audio', sampleRate: 16000, data });
-            }}
-            onRetry={() => {
-              setLinuxStatus((prev) => ({ ...prev, error: null }));
-              void authFetch('/api/linux/restart', { method: 'POST' })
-                .then((r) => (r.ok ? r.json() : null))
-                .then((data: { status?: LinuxDesktopStatus } | null) => {
-                  if (data?.status) setLinuxStatus(data.status);
-                })
-                .catch(() => {});
-            }}
-          />
+          <VpsCockpit />
         )}
 
         <JarvisModal
