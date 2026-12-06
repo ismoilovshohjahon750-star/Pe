@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, execSync, type ChildProcess } from 'node:child_process';
 import os from 'node:os';
 import fs from 'node:fs';
 
@@ -91,9 +91,21 @@ export async function startCloudflareTunnel(port = 3000): Promise<TunnelStatus> 
   tunnelLastError = null;
   tunnelLogs.push(`[${new Date().toISOString()}] Cloudflare trycloudflare.com tunnel ishga tushirilmoqda (port ${port})...`);
 
-  // Try spawning cloudflared if installed in container
+  // Try downloading cloudflared if not present, then spawn real tunnel
   try {
-    const child = spawn('cloudflared', ['tunnel', '--url', `http://localhost:${port}`], {
+    const cloudflaredPath = '/tmp/cloudflared';
+    if (!fs.existsSync(cloudflaredPath)) {
+      tunnelLogs.push(`[${new Date().toISOString()}] cloudflared topilmadi, GitHub orqali yuklab olinmoqda...`);
+      try {
+        execSync('curl -sL --output /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 && chmod +x /tmp/cloudflared', { timeout: 45000 });
+        tunnelLogs.push(`[${new Date().toISOString()}] cloudflared yuklandi.`);
+      } catch (dlErr) {
+        tunnelLogs.push(`[${new Date().toISOString()}] cloudflared yuklab bo'lmadi: ${(dlErr as Error).message}`);
+      }
+    }
+
+    const binToSpawn = fs.existsSync(cloudflaredPath) ? cloudflaredPath : 'cloudflared';
+    const child = spawn(binToSpawn, ['tunnel', '--url', `http://localhost:${port}`], {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     activeTunnelProcess = child;
