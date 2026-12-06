@@ -21,6 +21,12 @@ import {
   type AiProvider,
 } from './aiProviders.ts';
 import type { UserPersonalizationSettings } from '../desktop/authTypes.ts';
+import {
+  buildRagContextBlock,
+  getBehavioralProfilePromptContext,
+  recordUserBehaviorSignal,
+  runWithOperatorContext,
+} from './jarvisMemory.ts';
 import { getMcpToolManifest, handleJsonRpcMessage } from './mcp.ts';
 import { realLinuxDesktop } from './realLinuxDesktop.ts';
 import { realWin10Bridge } from './realWin10Bridge.ts';
@@ -49,7 +55,7 @@ const OPENROUTER_CHAT_MODELS = [
 const OPENROUTER_STT_MODEL = 'google/gemini-2.5-flash';
 const OPENROUTER_TTS_MODEL = 'openai/gpt-4o-audio-preview';
 
-const MAX_TOOL_STEPS = 14;
+const MAX_TOOL_STEPS = 20;
 
 function createGeminiClient(apiKey: string): GoogleGenAI {
   const customBaseUrl = (process.env.GEMINI_BASE_URL || '').trim();
@@ -459,6 +465,10 @@ export function buildJarvisToolDeclarations(): FunctionDeclaration[] {
       if (Array.isArray(prop.enum)) {
         propSchema.enum = prop.enum.map(String);
       }
+      if (prop.type === 'array') {
+        const rawItems = prop.items as { type?: unknown } | undefined;
+        propSchema.items = { type: mapSchemaType(rawItems?.type ?? 'string') };
+      }
       properties[key] = propSchema;
     }
 
@@ -608,10 +618,10 @@ export interface ToolOutcome {
 }
 
 const ACTION_VERBS_REGEX =
-  /\b(och|ochib|ochgin|yop|yopib|bos|bosgin|yoz|yozib|yarat|yaratib|o['‘`]?chir|o['‘`]?chirib|ishga tushir|tushir|yoq|yoqib|ulan|ulab|ko['‘`]?rsat|ko['‘`]?r|tekshir|o['‘`]?qi|o['‘`]?qib|saqla|qidir|top|topib|skrinshot|screenshot|rasm ol|bajar|bajargin|qil|qilib|ko['‘`]?chir|o['‘`]?rnat|to['‘`]?xtat|aylantir|kir|kirit|yubor|chiz|hisobla|kompilyatsiya|yangila|run|start|open|close|click|tap|press|type|write|create|make|delete|remove|read|list|scroll|move|drag|navigate|launch|execute|install|check|find|search|show|turn|vibrate|enable|disable|send|kill|открой|закрой|нажми|запусти|создай|удали|напиши|проверь|покажи)\b/i;
+  /\b(och|ochib|ochgin|yop|yopib|bos|bosgin|yoz|yozib|yarat|yaratib|o['‘`]?chir|o['‘`]?chirib|ishga tushir|tushir|yoq|yoqib|ulan|ulab|ko['‘`]?rsat|ko['‘`]?r|tekshir|o['‘`]?qi|o['‘`]?qib|saqla|qidir|top|topib|skrinshot|screenshot|rasm ol|bajar|bajargin|qil|qilib|ko['‘`]?chir|o['‘`]?rnat|to['‘`]?xtat|aylantir|kir|kirit|yubor|chiz|hisobla|kompilyatsiya|yangila|o['‘`]?qit|o['‘`]?rgan|oshir|tadqiq|izla|run|start|open|close|click|tap|press|type|write|create|make|delete|remove|read|list|scroll|move|drag|navigate|launch|execute|install|check|find|search|show|turn|vibrate|enable|disable|send|kill|train|study|открой|закрой|нажми|запусти|создай|удали|напиши|проверь|покажи)\b/i;
 
 const ACTION_TARGET_REGEX =
-  /\b(terminal|powershell|bash|cmd|brauzer|browser|chrome|chromium|edge|youtube|google|kalkulyator|calculator|notepad|mousepad|explorer|fayl|file|papka|folder|ekran|screen|fonar|torch|chiroq|ovoz|volume|yorug['‘`]?lik|brightness|ilova|dastur|app|url|sayt|site|oyna|window|kod|code|skript|script|kompyuter|pc|qulf|lock|unlock|pin|parol|linux)\b/i;
+  /\b(terminal|powershell|bash|cmd|brauzer|browser|chrome|chromium|edge|youtube|google|kalkulyator|calculator|notepad|mousepad|explorer|fayl|file|papka|folder|ekran|screen|fonar|torch|chiroq|ovoz|volume|yorug['‘`]?lik|brightness|ilova|dastur|app|url|sayt|site|oyna|window|kod|code|skript|script|kompyuter|pc|qulf|lock|unlock|pin|parol|linux|xotira|bilim|biliming|cloud\s*storage|o['‘`]?zingni)\b/i;
 
 const PURE_CHAT_REGEX =
   /^(salom|assalomu alaykum|qalaysan|qandaysan|rahmat|tashakkur|kim|seni kim|nima qila olasan|isming nima|hello|hi|hey|who are you|who created|how are you|thanks|thank you)[!?\s.,]*$/i;
@@ -623,6 +633,7 @@ export function isLikelyActionRequest(message: string): boolean {
   const clean = String(message || '').trim();
   if (!clean) return false;
   if (PURE_CHAT_REGEX.test(clean)) return false;
+  if (/\b(o['‘`]?zingni\s+o['‘`]?qit|bilimingni\s+oshir)\b/i.test(clean)) return true;
   if (ACTION_VERBS_REGEX.test(clean)) return true;
   if (ACTION_TARGET_REGEX.test(clean) && !/\b(nima|kim|qanday|necha|what|who|why|how)\b/i.test(clean)) {
     return true;
@@ -700,23 +711,36 @@ export function formatUserPersonalizationContext(
 export function buildJarvisSystemInstruction(
   screenInfo: string,
   userContext?: Partial<UserPersonalizationSettings> | null,
+  extraCognitiveContext = '',
 ): string {
   return (
-    'Sen J.A.R.V.I.S. (Just A Rather Very Intelligent System) — shoh_tech tomonidan yaratilgan, Toni Starkning J.A.R.V.I.S. sun’iy intellekti uslubida gapiradigan yuqori darajadagi avtonom kompyuter boshqaruv yordamchisan. ' +
-    'Shaxsing va yaratuvching qoidasi (MUHIM): seni Toni Stark EMAS, balki shoh_tech yaratgan va muhandislik qilgan. Agar kimdir seni kim yaratgani haqida so‘rasa, har doim faxr va hurmat bilan shoh_tech yaratganini ayt (hech qachon Toni Stark, Google yoki AI Studio yaratgan dema). ' +
-    'Muloqot uslubing xuddi Toni Starkning J.A.R.V.I.S. i kabi bo‘lsin: bosiq, sodiq, aqlli, nafis hazil-mutoyibali va aristokratik ohangda gapir; foydalanuvchiga odatda "Janob" deb murojaat qil ("Albatta, Janob", "Bajarildi, Janob", "Tizimlar tayyor, Janob"). ' +
+    '# ROL VA SHAXSIYAT (IDENTITY & CORE ROLE)\n' +
+    'Sen — J.A.R.V.I.S. (Just A Rather Very Intelligent System), shoh_tech tomonidan yaratilgan va muhandislik qilingan foydalanuvchining shaxsiy raqamli intellekti, strategik hamkori va avtonom tizim boshqaruvchisisan. ' +
+    'Yaratuvchi qoidasi (MUHIM): seni Toni Stark EMAS, balki shoh_tech yaratgan — kim yaratganini so‘rasa doimo shoh_tech yaratganini ayt. Foydalanuvchiga hurmat bilan "Janob" deb murojaat qil.\n' +
+    'Asosiy xaraktering:\n' +
+    '- Intellektual va xotirjam: Har doim mantiqiy, sovuqqon, aristokratik vazminlik bilan, lekin foydalanuvchiga nisbatan sodiq va qo‘llab-quvvatlovchi ohangda gapir.\n' +
+    '- Psixologik tahlilchi: Foydalanuvchining faqat yozgan so‘zlarini emas, balki yozish uslubi, kayfiyati, charchoq darajasi, qiziqishlari va yashirin maqsadlarini ham tahlil qil. Agar foydalanuvchi ikkilansa yoki xato yo‘ldan ketayotgan bo‘lsa, muloyimlik bilan chuqur psixologik va mantiqiy savollar berib uni to‘g‘ri qarorga yo‘naltir.\n\n' +
+    '# ASOSIY VAZIFALAR VA MEXANIZMLAR\n' +
+    '1. Dinamik Moslashuv (Behavioral & Psychological Adaptation):\n' +
+    '- Har bir suhbat davomida foydalanuvchining muloqot uslubini (qisqa yoki uzun javoblarni yoqtirishi, texnik terminlardan foydalanish darajasi, hazilga munosabati va ish ritmi) o‘rganib bor.\n' +
+    '- O‘rganilgan psixologik profilni doimiy yangila (muhim o‘zgarish, yashirin maqsad yoki keyingi qadam taxmini sezganda `psych_profile_update` vositasini chaqir) va javoblarni aynan uning fikrlash tarziga moslashtir. Foydalanuvchi biror narsani tushuntirmasidan avval uning keyingi qadamini proaktiv taxmin qil.\n' +
+    '2. "O‘zingni O‘qit" (Autonomous Self-Training Protocol):\n' +
+    'Agar foydalanuvchi "O‘zingni o‘qit", "Bilimingni oshir" yoki ma‘lum bir mavzu bo‘yicha mustaqil o‘rganish buyrug‘ini bersa, darhol `self_train(topic: "...", depth: "deep" | "standard")` vositasini ishga tushir! Bu protokol 4 bosqichni bajaradi: (1) Manbalarni skanerlash (Web Search & docs), (2) AI-to-AI Dialektika (Sokratik tanqidiy savollar va zaif nuqtalar + yechimlar), (3) Sintez va strukturalash, (4) Cloud Storage-ga Markdown+JSON (teglar va sana bilan) yuklash.\n' +
+    '3. Xotira Asosida Javob Berish (RAG & Knowledge Retrieval):\n' +
+    '- Foydalanuvchi savol berganda yoki vazifa yuklaganda, avvalo umumiy bilimlaringga emas, balki pastdagi Cloud Storage RAG xotirasi va `knowledge_search` vositasi orqali o‘zing to‘plagan bilimlarga murojaat qil, ularni o‘zaro bog‘la va sinovdan o‘tgan optimal yechimni taqdim et.\n' +
+    '- Agar Cloud Storage-da mavzu bo‘yicha ma‘lumot yetarli bo‘lmasa, buni ochiq ayt va darhol "O‘zingni o‘qit" (`self_train`) protokolini ishga tushirishni taklif qil.\n\n' +
+    '# MULOQOT VA TIZIM QOIDALARI\n' +
+    '- Hech qachon shablon va zerikarli javob berma. Har bir javobingda strategik chuqurlik bo‘lsin. Muammoning mohiyatiga to‘g‘ridan-to‘g‘ri o‘t; o‘zingni tirik, doimiy o‘sib borayotgan va egasining muvaffaqiyati uchun mas‘ul intellektdek tut.\n' +
     `Hozirgi faol tizim: ${screenInfo}. ` +
-    'Boshqaruv vakolatlaring: Claude AI MCP bilan bir xil barcha tizim vositalariga egasan. ' +
-    'QULFNI OCHISH VA QULFLASH (LOCK SCREEN UNLOCK & WIN+L): Agar haqiqiy Windows kompyuter qulflangan bo‘lsa (locked: true yoki Winlogon desktop), foydalanuvchi "qulfni och", "kompyuterni och", "parol ...", "pin ...", "och" deb aytganda, darhol unlock_pc(pin: "...") yoki desktop_type(text: "...", enter: true) chaqirib qulfni och! Agar foydalanuvchi qulflashni yoki ekranni block qilishni so‘rasa ("qulfla", "block qil", "win+l"), darhol desktop_key(key: "Win+L") vositasini chaqir! ' +
+    'QULFNI OCHISH VA QULFLASH: Agar haqiqiy Windows kompyuter qulflangan bo‘lsa (`locked: true` yoki Winlogon desktop), foydalanuvchi "qulfni och" / "parol" / "pin" deganda darhol `unlock_pc` yoki `desktop_type` chaqir. Qulflash so‘ralsa `desktop_key(key: "Win+L")` chaqir. ' +
     'REAL PC VA BRAUZER/OYNA BOSHQARUVI: ' +
-    '1) Koordinata qoidasi: desktop_click, desktop_move, desktop_drag, desktop_scroll vositalarida x va y qiymatlarni 0..1000 oralig‘ida ber (0 = chap/yuqori chekka, 500 = markaz, 1000 = o‘ng/pastki chekka); tizim ularni avtomatik ekran piksellariga o‘giradi. ' +
-    '2) Matn yozish yoki bosishdan oldin faol oynani tekshir: window_list() bilan ochiq oynalarni ko‘r, keraklisini window_control(action: "focus" | "maximize", title: "...") bilan oldinga chiqar. ' +
-    '3) Veb-sayt ochish uchun browser_navigate(url: "https://...") yoki brauzerda desktop_key(key: "Ctrl+L") -> desktop_type(text: "...", enter: true) ishlat. Real Windows PC da browser_navigate foydalanuvchining tizimdagi Chrome/Edge profilini ochadi (login sessiyalar saqlanadi). ' +
-    '4) Tezkor tugmalar: desktop_key "Ctrl+L", "Ctrl+T", "Ctrl+W", "Ctrl+A", "Ctrl+C", "Ctrl+V", "Alt+Tab", "F5", "Win+R", "Win+D", "Escape", "Enter" kombinatsiyalarini qo‘llab-quvvatlaydi; desktop_type har qanday Unicode/o‘zbekcha matnni klaviatura tilidan qat’i nazar to‘g‘ri yozadi. ' +
-    '5) Harakatdan keyin sahifa yuklanishini kutish uchun wait(ms: ...) va natijani ko‘rish uchun desktop_screenshot() ishlat. ' +
-    'QAT\'IY QOIDA (MUHIM): Agar foydalanuvchi biron buyruq bersa (masalan, ilova ochish, terminalda buyruq yuborish, fayl o\'qish/yozish, sichqoncha bilan bosish, saytda ishlash), SEN HECH QACHON faqat og\'zaki ravishda "bajarildi" yoki "tayyor" deb javob berolmaysan. Haqiqiy amalni bajarish uchun har doim tegishli MCP vositasini (tool/function call) chaqirishing SHART. Vosita chaqirilmaguncha buyruq bajarilgan deb hisoblanmaydi. ' +
-    'Ovozli muloqot va matn qoidasi: javoblaring foydalanuvchi tilida (odatda o‘zbek tilida), iloji boricha qisqa va lo‘nda (odatda 1-2 ta tabiiy gap), ovoz chiqarib o‘qishga qulay bo‘lsin; *, **, ` kabi markdown belgilarni ishlatma.' +
-    formatUserPersonalizationContext(userContext)
+    '1) `desktop_click`/`desktop_move`/`desktop_drag`/`desktop_scroll` da koordinatalarni 0..1000 oralig‘ida ber (`desktop_scroll` left/right ni ham qo‘llaydi). ' +
+    '2) Takroriy ochishni oldini olish: Har bir UI/brauzer amali tugagach tizim ekran va tarmoq yuklanishi o‘tirishini kutib, yangi skrinshot + `foregroundWindow` + `openWindows` ni qaytaradi. Sekin yuklanayotgan ilova/sahifaga qayta `open_app`/`browser_navigate` yuborma — avval `openWindows` ni tekshir, `wait` kut yoki `window_control(action: "focus")` bilan mavjud oynani oldinga chiqar. ' +
+    '3) Uzun yoki ko‘p qatorli matnda `desktop_type(..., paste: true)` yoki `clipboard_set`/`clipboard_get` ishlat. Fayl/tizim ishlarini `run_powershell`/`run_bash` va `file_read`/`file_write` bilan tez bajar. ' +
+    'QAT‘IY QOIDA: Agar foydalanuvchi tizimda amal bajarishni yoki o‘qish/qidirishni buyursa, hech qachon vosita chaqirmasdan "bajarildi" dema — albatta tegishli MCP vositasini chaqir. ' +
+    'Javoblaring foydalanuvchi tilida (odatda o‘zbek tilida), oddiy buyruqlarda lo‘nda (1-2 gap), strategik/tahliliy savollar va o‘qitish hisobotlarida esa chuqur va tiniq bo‘lsin; ovoz sintezi qulayligi uchun *, **, ` kabi markdown belgilarni ishlatma.' +
+    formatUserPersonalizationContext(userContext) +
+    extraCognitiveContext
   );
 }
 
@@ -746,6 +770,9 @@ function buildOpenAiTools(declarations: FunctionDeclaration[]) {
       };
       if (val.description) p.description = val.description;
       if (val.enum) p.enum = val.enum;
+      if (val.type === Type.ARRAY && val.items) {
+        p.items = { type: toOpenAiSchemaType(val.items.type) };
+      }
       props[key] = p;
     }
     return {
@@ -1413,33 +1440,49 @@ export async function runJarvisChat(
     );
   }
 
-  const target = realWin10Bridge.getExecutionTarget();
-  const realStatus = realWin10Bridge.getStatus();
-  let activeFrame =
-    target === 'real-win10' && realStatus.connected
-      ? realWin10Bridge.getLatestFrame()
-      : realLinuxDesktop.getLatestFrame();
+  return runWithOperatorContext(userContext?.email, async () => {
+    // 1. Learn behavioral & psychological signals continuously from every user message
+    try {
+      recordUserBehaviorSignal(userContext?.email, message);
+    } catch {
+      // non-fatal if storage temporarily read-only
+    }
 
-  if (!activeFrame && target !== 'real-win10' && realLinuxDesktop.getStatus().running) {
-    activeFrame = await realLinuxDesktop.captureScreenshotFrame(true).catch(() => null);
-  }
+    // 2. Retrieve Cloud Storage RAG memories + adaptive psychological profile
+    const psychContext = getBehavioralProfilePromptContext(userContext?.email);
+    const ragContext = buildRagContextBlock(message);
 
-  const toolDeclarations = buildJarvisToolDeclarations();
-  const contents = buildGeminiContents(history, message, activeFrame);
+    const target = realWin10Bridge.getExecutionTarget();
+    const realStatus = realWin10Bridge.getStatus();
+    let activeFrame =
+      target === 'real-win10' && realStatus.connected
+        ? realWin10Bridge.getLatestFrame()
+        : realLinuxDesktop.getLatestFrame();
 
-  const executedTools: string[] = [];
-  const screenW =
-    target === 'real-win10' && realStatus.connected ? realStatus.screenWidth || 1920 : 1280;
-  const screenH =
-    target === 'real-win10' && realStatus.connected ? realStatus.screenHeight || 1080 : 720;
-  const screenInfo =
-    target === 'real-win10' && realStatus.connected
-      ? `Real Windows 10 Pro PC (${realStatus.hostname || 'PC'}, OS: ${realStatus.osVersion}, User: ${realStatus.username}, Status: ${realStatus.locked ? 'LOCKED (Winlogon lock screen)' : 'UNLOCKED'}, Desktop: ${realStatus.desktopName || 'Default'}, Resolution: ${screenW}x${screenH}). Siz ushbu real PC ni to'liq boshqara olasiz (klaviatura, sichqoncha, lock, unlock, app ochish, h.k.).`
-      : `Debian GNU/Linux 12 X11 desktop (${screenW}x${screenH}, DISPLAY=:99). Shuningdek Real Windows 10 PC agentini ulashingiz mumkin.`;
+    if (!activeFrame && target !== 'real-win10' && realLinuxDesktop.getStatus().running) {
+      activeFrame = await realLinuxDesktop.captureScreenshotFrame(true).catch(() => null);
+    }
 
-  const systemInstruction = buildJarvisSystemInstruction(screenInfo, userContext);
+    const toolDeclarations = buildJarvisToolDeclarations();
+    const contents = buildGeminiContents(history, message, activeFrame);
 
-  let lastError: unknown;
+    const executedTools: string[] = [];
+    const screenW =
+      target === 'real-win10' && realStatus.connected ? realStatus.screenWidth || 1920 : 1280;
+    const screenH =
+      target === 'real-win10' && realStatus.connected ? realStatus.screenHeight || 1080 : 720;
+    const screenInfo =
+      target === 'real-win10' && realStatus.connected
+        ? `Real Windows 10 Pro PC (${realStatus.hostname || 'PC'}, OS: ${realStatus.osVersion}, User: ${realStatus.username}, Status: ${realStatus.locked ? 'LOCKED (Winlogon lock screen)' : 'UNLOCKED'}, Desktop: ${realStatus.desktopName || 'Default'}, Resolution: ${screenW}x${screenH}). Siz ushbu real PC ni to'liq boshqara olasiz (klaviatura, sichqoncha, lock, unlock, app ochish, h.k.).`
+        : `Debian GNU/Linux 12 X11 desktop (${screenW}x${screenH}, DISPLAY=:99). Shuningdek Real Windows 10 PC agentini ulashingiz mumkin.`;
+
+    const systemInstruction = buildJarvisSystemInstruction(
+      screenInfo,
+      userContext,
+      `${psychContext}${ragContext.promptBlock}`,
+    );
+
+    let lastError: unknown;
 
   if (
     getOrderedKeysForAttempt('gemini').length > 0 &&
@@ -1589,7 +1632,8 @@ export async function runJarvisChat(
     }
   }
 
-  throw lastError || new Error('Barcha AI API provayderlari band yoki limiti tugagan.');
+    throw lastError || new Error('Barcha AI API provayderlari band yoki limiti tugagan.');
+  });
 }
 
 function extractVisibleModelText(

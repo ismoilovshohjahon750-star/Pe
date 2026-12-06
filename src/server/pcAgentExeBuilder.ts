@@ -62,6 +62,7 @@ namespace JarvisPcAgent
         public const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
         public const uint MOUSEEVENTF_RIGHTUP = 0x0010;
         public const uint MOUSEEVENTF_WHEEL = 0x0800;
+        public const uint MOUSEEVENTF_HWHEEL = 0x1000;
 
         public const uint TOKEN_ALL_ACCESS = 0x000F01FF;
         public const uint MAXIMUM_ALLOWED = 0x02000000;
@@ -669,11 +670,122 @@ namespace JarvisPcAgent
             NativeWin32.SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(NativeWin32.INPUT)));
         }
 
+        public static string GetForegroundTitleFast()
+        {
+            try
+            {
+                IntPtr fg = NativeWin32.GetForegroundWindow();
+                if (fg == IntPtr.Zero) return "";
+                int len = NativeWin32.GetWindowTextLength(fg);
+                if (len <= 0) return "";
+                StringBuilder sb = new StringBuilder(len + 1);
+                NativeWin32.GetWindowText(fg, sb, sb.Capacity);
+                return sb.ToString();
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static bool IsTerminalTitle(string title)
+        {
+            if (string.IsNullOrEmpty(title)) return false;
+            string low = title.ToLowerInvariant();
+            return low.IndexOf("powershell") >= 0
+                || low.IndexOf("command prompt") >= 0
+                || low.IndexOf("cmd.exe") >= 0
+                || low.IndexOf("windows terminal") >= 0
+                || low.IndexOf("terminal") >= 0
+                || low.IndexOf("bash") >= 0
+                || low.IndexOf("ubuntu") >= 0
+                || low.IndexOf("wsl") >= 0;
+        }
+
+        public static string ClipboardGetSafe()
+        {
+            string result = "";
+            Exception err = null;
+            Thread t = new Thread(delegate()
+            {
+                try
+                {
+                    string d;
+                    DesktopHelper.SwitchThreadToInputDesktop(out d);
+                    if (System.Windows.Forms.Clipboard.ContainsText())
+                    {
+                        result = System.Windows.Forms.Clipboard.GetText();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    err = ex;
+                }
+            });
+            t.SetApartmentState(ApartmentState.STA);
+            t.IsBackground = true;
+            t.Start();
+            t.Join(2500);
+            if (err != null) throw err;
+            return result ?? "";
+        }
+
+        public static void ClipboardSetSafe(string text)
+        {
+            string safe = text == null ? "" : text;
+            Exception err = null;
+            Thread t = new Thread(delegate()
+            {
+                try
+                {
+                    string d;
+                    DesktopHelper.SwitchThreadToInputDesktop(out d);
+                    if (safe.Length == 0)
+                    {
+                        System.Windows.Forms.Clipboard.Clear();
+                    }
+                    else
+                    {
+                        System.Windows.Forms.Clipboard.SetText(safe);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    err = ex;
+                }
+            });
+            t.SetApartmentState(ApartmentState.STA);
+            t.IsBackground = true;
+            t.Start();
+            t.Join(2500);
+            if (err != null) throw err;
+        }
+
+        public static void PasteText(string text, bool enter)
+        {
+            string deskName = "Default";
+            DesktopHelper.SwitchThreadToInputDesktop(out deskName);
+            if (!string.IsNullOrEmpty(text))
+            {
+                ClipboardSetSafe(text);
+                Thread.Sleep(55);
+                DesktopHelper.SwitchThreadToInputDesktop(out deskName);
+                SendKeyCombo(0x11, (ushort)'V');
+                Thread.Sleep(70);
+            }
+            if (enter)
+            {
+                Thread.Sleep(25);
+                SendSingleVk(0x0D, false);
+            }
+        }
+
         public static void TypeText(string text, bool enter)
         {
             string deskName = "Default";
             DesktopHelper.SwitchThreadToInputDesktop(out deskName);
             bool onLockScreen = DesktopHelper.IsLockDesktopName(deskName);
+            bool isTerminal = IsTerminalTitle(GetForegroundTitleFast());
 
             if (!string.IsNullOrEmpty(text))
             {
@@ -684,7 +796,14 @@ namespace JarvisPcAgent
                     if (ch == '\\r') continue;
                     if (ch == '\\n')
                     {
-                        SendSingleVk(0x0D, false);
+                        if (!onLockScreen && !isTerminal)
+                        {
+                            SendKeyCombo(0x10, 0x0D);
+                        }
+                        else
+                        {
+                            SendSingleVk(0x0D, false);
+                        }
                         Thread.Sleep(delayMs);
                         continue;
                     }
@@ -1049,6 +1168,7 @@ namespace JarvisPcAgent
         private static readonly InputWorker Input = new InputWorker();
         private static Mutex _singleInstanceMutex;
         private static volatile bool _shutdownRequested = false;
+        private static volatile bool _forceFramePush = false;
 
         private static void RequestPermanentShutdown()
         {
@@ -1198,7 +1318,9 @@ namespace JarvisPcAgent
                             string desktopName;
                             byte[] jpegBytes = CaptureDesktopJpeg(out fw, out fh, out sw, out sh, out isLocked, out desktopName);
                             long nowMs = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds;
-                            bool changed = prevJpeg == null || isLocked != prevLocked || (nowMs - lastSentMs) >= 1800 || !BytesEqual(prevJpeg, jpegBytes);
+                            bool forced = _forceFramePush;
+                            if (forced) _forceFramePush = false;
+                            bool changed = forced || prevJpeg == null || isLocked != prevLocked || (nowMs - lastSentMs) >= 1800 || !BytesEqual(prevJpeg, jpegBytes);
                             if (changed)
                             {
                                 string payload = BuildFrameJsonFromBytes(json, jpegBytes, fw, fh, sw, sh, isLocked, desktopName, nowMs);
@@ -1718,6 +1840,208 @@ namespace JarvisPcAgent
             return "Focused " + title;
         }
 
+        private static List<string> GetTopWindowTitlesSafe(int limit)
+        {
+            List<string> titles = new List<string>();
+            List<Dictionary<string, object>> wins = ListVisibleWindows();
+            for (int i = 0; i < wins.Count && titles.Count < limit; i++)
+            {
+                string t = Convert.ToString(wins[i]["title"]);
+                if (string.IsNullOrEmpty(t)) continue;
+                if (t.IndexOf("Program Manager", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                titles.Add(t);
+            }
+            return titles;
+        }
+
+        private static Dictionary<string, object> FindMatchingWindow(string[] keywords)
+        {
+            if (keywords == null || keywords.Length == 0) return null;
+            List<Dictionary<string, object>> wins = ListVisibleWindows();
+            for (int i = 0; i < wins.Count; i++)
+            {
+                string title = Convert.ToString(wins[i]["title"]);
+                if (string.IsNullOrEmpty(title)) continue;
+                if (title.IndexOf("JarvisPcAgent", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                for (int k = 0; k < keywords.Length; k++)
+                {
+                    string kw = keywords[k];
+                    if (!string.IsNullOrEmpty(kw) && title.IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return wins[i];
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static string FocusWindowDict(Dictionary<string, object> win)
+        {
+            if (win == null) return "";
+            string wid = Convert.ToString(win["windowId"]);
+            return ControlWindowSafe(wid, "focus", -1, -1, -1, -1);
+        }
+
+        private static string WaitAndFocusWindow(string[] keywords, int timeoutMs)
+        {
+            if (keywords == null || keywords.Length == 0) return "";
+            int elapsed = 0;
+            while (elapsed < timeoutMs)
+            {
+                Dictionary<string, object> match = null;
+                Input.Execute(delegate
+                {
+                    match = FindMatchingWindow(keywords);
+                    if (match != null)
+                    {
+                        FocusWindowDict(match);
+                    }
+                    return null;
+                });
+                if (match != null)
+                {
+                    return Convert.ToString(match["title"]);
+                }
+                Thread.Sleep(220);
+                elapsed += 220;
+            }
+            return "";
+        }
+
+        private static string FindStartMenuShortcut(string appName)
+        {
+            if (string.IsNullOrEmpty(appName)) return null;
+            string[] roots = new string[]
+            {
+                Path.Combine(DesktopHelper.GetActiveUserProfileDir(), "AppData\\\\Roaming\\\\Microsoft\\\\Windows\\\\Start Menu\\\\Programs"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Microsoft\\\\Windows\\\\Start Menu\\\\Programs")
+            };
+            for (int r = 0; r < roots.Length; r++)
+            {
+                string root = roots[r];
+                if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) continue;
+                try
+                {
+                    string[] files = Directory.GetFiles(root, "*" + appName + "*.lnk", SearchOption.AllDirectories);
+                    if (files != null && files.Length > 0) return files[0];
+                }
+                catch
+                {
+                }
+            }
+            return null;
+        }
+
+        private static void ResolveWindowsApp(string app, out string launchCmd, out string[] windowKeywords)
+        {
+            string a = (app == null) ? "" : app.Trim().ToLowerInvariant();
+            if (a == "edge" || a == "msedge")
+            {
+                launchCmd = "msedge.exe";
+                windowKeywords = new string[] { "Microsoft Edge", "Edge" };
+                return;
+            }
+            if (a == "chrome")
+            {
+                launchCmd = "chrome.exe";
+                windowKeywords = new string[] { "Google Chrome", "Chrome" };
+                return;
+            }
+            if (a == "chromium" || a == "browser")
+            {
+                launchCmd = "cmd.exe /c start \\"\\" https://www.google.com";
+                windowKeywords = new string[] { "Chrome", "Microsoft Edge", "Firefox", "Brave", "Opera" };
+                return;
+            }
+            if (a == "notepad" || a == "mousepad" || a == "editor")
+            {
+                launchCmd = "notepad.exe";
+                windowKeywords = new string[] { "Notepad", "Bloknot" };
+                return;
+            }
+            if (a == "explorer" || a == "files")
+            {
+                launchCmd = "explorer.exe";
+                windowKeywords = new string[] { "File Explorer", "Explorer", "Desktop", "Documents", "This PC" };
+                return;
+            }
+            if (a == "calculator" || a == "calc" || a == "galculator")
+            {
+                launchCmd = "calc.exe";
+                windowKeywords = new string[] { "Calculator", "Kalkulyator" };
+                return;
+            }
+            if (a == "paint" || a == "mspaint")
+            {
+                launchCmd = "mspaint.exe";
+                windowKeywords = new string[] { "Paint" };
+                return;
+            }
+            if (a == "taskmgr" || a == "task manager" || a == "taskmanager")
+            {
+                launchCmd = "taskmgr.exe";
+                windowKeywords = new string[] { "Task Manager" };
+                return;
+            }
+            if (a == "settings" || a == "ms-settings")
+            {
+                launchCmd = "cmd.exe /c start \\"\\" ms-settings:";
+                windowKeywords = new string[] { "Settings", "Parametr" };
+                return;
+            }
+            if (a == "cmd" || a == "command")
+            {
+                launchCmd = "cmd.exe";
+                windowKeywords = new string[] { "Command Prompt", "cmd.exe" };
+                return;
+            }
+            if (a == "powershell" || a == "terminal" || a == "pwsh" || a == "bash")
+            {
+                launchCmd = "powershell.exe";
+                windowKeywords = new string[] { "PowerShell", "Terminal" };
+                return;
+            }
+            if (a == "code" || a == "vscode" || a == "vs code")
+            {
+                launchCmd = "cmd.exe /c start \\"\\" code";
+                windowKeywords = new string[] { "Visual Studio Code" };
+                return;
+            }
+            if (a == "word" || a == "winword")
+            {
+                launchCmd = "cmd.exe /c start \\"\\" winword";
+                windowKeywords = new string[] { "Word" };
+                return;
+            }
+            if (a == "excel")
+            {
+                launchCmd = "cmd.exe /c start \\"\\" excel";
+                windowKeywords = new string[] { "Excel" };
+                return;
+            }
+            if (a == "powerpoint" || a == "powerpnt")
+            {
+                launchCmd = "cmd.exe /c start \\"\\" powerpnt";
+                windowKeywords = new string[] { "PowerPoint" };
+                return;
+            }
+            if (!string.IsNullOrEmpty(a))
+            {
+                string lnk = FindStartMenuShortcut(a);
+                if (!string.IsNullOrEmpty(lnk))
+                {
+                    launchCmd = "cmd.exe /c start \\"\\" \\"" + lnk.Replace("\\"", "") + "\\"";
+                    windowKeywords = new string[] { app };
+                    return;
+                }
+                launchCmd = "cmd.exe /c start \\"\\" \\"" + app.Replace("\\"", "") + "\\"";
+                windowKeywords = new string[] { app };
+                return;
+            }
+            launchCmd = "powershell.exe";
+            windowKeywords = new string[] { "PowerShell", "Terminal" };
+        }
+
         private static object ExecuteTool(string tool, Dictionary<string, object> args, JavaScriptSerializer json)
         {
             if (tool == "desktop_screenshot")
@@ -1725,17 +2049,21 @@ namespace JarvisPcAgent
                 Size sz = GetScreenSizeSafe();
                 string fgTitle = "";
                 string deskName = "Default";
+                List<string> openWins = new List<string>();
                 Input.Execute(delegate
                 {
                     DesktopHelper.SwitchThreadToInputDesktop(out deskName);
                     fgTitle = GetForegroundWindowTitleSafe();
+                    openWins = GetTopWindowTitlesSafe(12);
                     return null;
                 });
+                _forceFramePush = true;
                 Dictionary<string, object> res = new Dictionary<string, object>();
                 res["width"] = sz.Width;
                 res["height"] = sz.Height;
                 res["foregroundWindow"] = fgTitle;
                 res["desktopName"] = deskName;
+                res["openWindows"] = openWins;
                 res["note"] = "Captured live real Windows PC frame (.exe)";
                 return res;
             }
@@ -1756,7 +2084,7 @@ namespace JarvisPcAgent
                 int x = GetInt(args, "x", 0);
                 int y = GetInt(args, "y", 0);
                 string btn = GetStr(args, "button", "left");
-                return Input.Execute(delegate
+                object clickRes = Input.Execute(delegate
                 {
                     NativeWin32.SetCursorPos(x, y);
                     Thread.Sleep(35);
@@ -1780,6 +2108,8 @@ namespace JarvisPcAgent
                     }
                     return "Clicked " + btn + " at (" + x + ", " + y + ") foreground=" + GetForegroundWindowTitleSafe();
                 });
+                _forceFramePush = true;
+                return clickRes;
             }
 
             if (tool == "desktop_drag")
@@ -1791,7 +2121,7 @@ namespace JarvisPcAgent
                 string btn = GetStr(args, "button", "left");
                 uint downFlag = (btn == "right") ? NativeWin32.MOUSEEVENTF_RIGHTDOWN : NativeWin32.MOUSEEVENTF_LEFTDOWN;
                 uint upFlag = (btn == "right") ? NativeWin32.MOUSEEVENTF_RIGHTUP : NativeWin32.MOUSEEVENTF_LEFTUP;
-                return Input.Execute(delegate
+                object dragRes = Input.Execute(delegate
                 {
                     NativeWin32.SetCursorPos(sx, sy);
                     Thread.Sleep(25);
@@ -1806,6 +2136,8 @@ namespace JarvisPcAgent
                     NativeWin32.mouse_event(upFlag, 0, 0, 0, UIntPtr.Zero);
                     return "Dragged " + btn + " from (" + sx + ", " + sy + ") to (" + ex + ", " + ey + ")";
                 });
+                _forceFramePush = true;
+                return dragRes;
             }
 
             if (tool == "desktop_scroll")
@@ -1813,34 +2145,56 @@ namespace JarvisPcAgent
                 int x = GetInt(args, "x", 640);
                 int y = GetInt(args, "y", 360);
                 int clicks = GetInt(args, "clicks", 3);
-                string dir = GetStr(args, "direction", "down");
-                int delta = (dir == "up") ? (120 * clicks) : (-120 * clicks);
-                return Input.Execute(delegate
+                string dir = GetStr(args, "direction", "down").ToLowerInvariant();
+                bool horiz = (dir == "left" || dir == "right");
+                int delta = (dir == "up" || dir == "right") ? (120 * clicks) : (-120 * clicks);
+                uint evt = horiz ? NativeWin32.MOUSEEVENTF_HWHEEL : NativeWin32.MOUSEEVENTF_WHEEL;
+                object scrollRes = Input.Execute(delegate
                 {
                     NativeWin32.SetCursorPos(x, y);
-                    NativeWin32.mouse_event(NativeWin32.MOUSEEVENTF_WHEEL, 0, 0, unchecked((uint)delta), UIntPtr.Zero);
+                    NativeWin32.mouse_event(evt, 0, 0, unchecked((uint)delta), UIntPtr.Zero);
                     return "Scrolled " + dir + " at (" + x + ", " + y + ")";
                 });
+                _forceFramePush = true;
+                return scrollRes;
             }
 
             if (tool == "desktop_type")
             {
                 string txt = GetStr(args, "text", "");
                 bool enter = GetBool(args, "enter");
-                return Input.Execute(delegate
+                bool paste = GetBool(args, "paste");
+                object typeRes = Input.Execute(delegate
                 {
-                    InputWorker.TypeText(txt, enter);
-                    return "Typed " + txt.Length + " chars into " + GetForegroundWindowTitleSafe();
+                    if (paste) InputWorker.PasteText(txt, enter);
+                    else InputWorker.TypeText(txt, enter);
+                    return (paste ? "Pasted " : "Typed ") + txt.Length + " chars into " + GetForegroundWindowTitleSafe();
                 });
+                _forceFramePush = true;
+                return typeRes;
             }
 
             if (tool == "desktop_key")
             {
                 string k = GetStr(args, "key", "Enter");
-                return Input.Execute(delegate
+                object keyRes = Input.Execute(delegate
                 {
                     return InputWorker.SendKeyName(k);
                 });
+                _forceFramePush = true;
+                return keyRes;
+            }
+
+            if (tool == "clipboard_get")
+            {
+                return InputWorker.ClipboardGetSafe();
+            }
+
+            if (tool == "clipboard_set")
+            {
+                string txt = GetStr(args, "text", "");
+                InputWorker.ClipboardSetSafe(txt);
+                return "Copied " + txt.Length + " chars to clipboard";
             }
 
             if (tool == "window_list")
@@ -1861,17 +2215,19 @@ namespace JarvisPcAgent
                 int wy = GetInt(args, "y", -1);
                 int ww = GetInt(args, "width", -1);
                 int wh = GetInt(args, "height", -1);
-                return Input.Execute(delegate
+                object winRes = Input.Execute(delegate
                 {
                     return ControlWindowSafe(wid, act, wx, wy, ww, wh);
                 });
+                _forceFramePush = true;
+                return winRes;
             }
 
             if (tool == "unlock_pc")
             {
                 string pin = GetStr(args, "pin", "");
                 bool wake = !args.ContainsKey("wake") || GetBool(args, "wake");
-                return Input.Execute(delegate
+                object unlockRes = Input.Execute(delegate
                 {
                     if (wake)
                     {
@@ -1887,6 +2243,8 @@ namespace JarvisPcAgent
                     }
                     return "Woke up PC lock screen";
                 });
+                _forceFramePush = true;
+                return unlockRes;
             }
 
             if (tool == "browser_navigate")
@@ -1897,7 +2255,9 @@ namespace JarvisPcAgent
                 {
                     Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
                 }
-                return "Opened " + url + " in user browser";
+                string focused = WaitAndFocusWindow(new string[] { "Chrome", "Microsoft Edge", "Firefox", "Brave", "Opera" }, 1800);
+                _forceFramePush = true;
+                return "Opened " + url + (string.IsNullOrEmpty(focused) ? " in user browser" : (" (focused: " + focused + ")"));
             }
 
             if (tool == "open_app")
@@ -1909,51 +2269,83 @@ namespace JarvisPcAgent
                     {
                         Process.Start("powershell.exe", "-NoExit -Command " + cmd);
                     }
+                    _forceFramePush = true;
                     return "Started " + cmd;
                 }
-                string app = GetStr(args, "app", "").ToLowerInvariant();
-                if (app == "edge" || app == "chromium" || app == "chrome" || app == "browser")
+                string app = GetStr(args, "app", "");
+                string appLow = app.ToLowerInvariant();
+                string filePath = GetStr(args, "filePath", "");
+                string urlArg = GetStr(args, "url", "");
+                bool allowDuplicate = GetBool(args, "allowDuplicate");
+
+                if (appLow == "edge" || appLow == "chromium" || appLow == "chrome" || appLow == "browser")
                 {
-                    string url = GetStr(args, "url", "https://modelcontextprotocol.io").Replace("\\"", "");
-                    if (!DesktopHelper.LaunchInActiveUserSession("cmd.exe /c start \\"\\" \\"" + url + "\\"", null, true))
+                    if (string.IsNullOrEmpty(urlArg) && !allowDuplicate)
                     {
-                        Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                        string[] bKeys = appLow == "edge" ? new string[] { "Microsoft Edge", "Edge" }
+                            : (appLow == "chrome" ? new string[] { "Google Chrome", "Chrome" }
+                            : new string[] { "Chrome", "Microsoft Edge", "Firefox", "Brave", "Opera" });
+                        Dictionary<string, object> existingBrowser = null;
+                        Input.Execute(delegate
+                        {
+                            existingBrowser = FindMatchingWindow(bKeys);
+                            if (existingBrowser != null) FocusWindowDict(existingBrowser);
+                            return null;
+                        });
+                        if (existingBrowser != null)
+                        {
+                            _forceFramePush = true;
+                            return "Focused existing browser window: " + Convert.ToString(existingBrowser["title"]);
+                        }
                     }
-                    return "Opened user browser (" + url + ")";
-                }
-                if (app == "notepad" || app == "mousepad" || app == "editor")
-                {
-                    string filePath = GetStr(args, "filePath", "");
-                    string npCmd = string.IsNullOrEmpty(filePath) ? "notepad.exe" : "notepad.exe \\"" + filePath + "\\"";
-                    if (!DesktopHelper.LaunchInActiveUserSession(npCmd, null, false))
+                    string targetUrl = (string.IsNullOrEmpty(urlArg) ? "https://modelcontextprotocol.io" : urlArg).Replace("\\"", "");
+                    if (!DesktopHelper.LaunchInActiveUserSession("cmd.exe /c start \\"\\" \\"" + targetUrl + "\\"", null, true))
                     {
-                        if (!string.IsNullOrEmpty(filePath)) Process.Start("notepad.exe", filePath);
-                        else Process.Start("notepad.exe");
+                        Process.Start(new ProcessStartInfo(targetUrl) { UseShellExecute = true });
                     }
-                    return "Opened Notepad";
+                    string bTitle = WaitAndFocusWindow(new string[] { "Chrome", "Microsoft Edge", "Firefox", "Brave", "Opera" }, 1800);
+                    _forceFramePush = true;
+                    return "Opened browser (" + targetUrl + ")" + (string.IsNullOrEmpty(bTitle) ? "" : (" [" + bTitle + "]"));
                 }
-                if (app == "explorer" || app == "files")
+
+                string launchCmd;
+                string[] keywords;
+                ResolveWindowsApp(app, out launchCmd, out keywords);
+
+                if (string.IsNullOrEmpty(filePath) && !allowDuplicate && keywords != null && keywords.Length > 0)
                 {
-                    string filePath = GetStr(args, "filePath", DesktopHelper.GetActiveUserDesktopDir());
-                    if (!DesktopHelper.LaunchInActiveUserSession("explorer.exe \\"" + filePath + "\\"", null, false))
+                    Dictionary<string, object> existingWin = null;
+                    Input.Execute(delegate
                     {
-                        Process.Start("explorer.exe", filePath);
-                    }
-                    return "Opened Explorer";
-                }
-                if (app == "calculator" || app == "calc" || app == "galculator")
-                {
-                    if (!DesktopHelper.LaunchInActiveUserSession("calc.exe", null, false))
+                        existingWin = FindMatchingWindow(keywords);
+                        if (existingWin != null) FocusWindowDict(existingWin);
+                        return null;
+                    });
+                    if (existingWin != null)
                     {
-                        Process.Start("calc.exe");
+                        _forceFramePush = true;
+                        return "Focused existing window: " + Convert.ToString(existingWin["title"]);
                     }
-                    return "Opened Calculator";
                 }
-                if (!DesktopHelper.LaunchInActiveUserSession("powershell.exe", DesktopHelper.GetActiveUserProfileDir(), false))
+
+                if ((appLow == "notepad" || appLow == "mousepad" || appLow == "editor") && !string.IsNullOrEmpty(filePath))
                 {
-                    Process.Start("powershell.exe");
+                    launchCmd = "notepad.exe \\"" + filePath.Replace("\\"", "") + "\\"";
                 }
-                return "Opened PowerShell";
+                else if ((appLow == "explorer" || appLow == "files"))
+                {
+                    string targetDir = string.IsNullOrEmpty(filePath) ? DesktopHelper.GetActiveUserDesktopDir() : filePath;
+                    launchCmd = "explorer.exe \\"" + targetDir.Replace("\\"", "") + "\\"";
+                }
+
+                bool hideCmdHost = launchCmd.StartsWith("cmd.exe /c start", StringComparison.OrdinalIgnoreCase);
+                if (!DesktopHelper.LaunchInActiveUserSession(launchCmd, DesktopHelper.GetActiveUserProfileDir(), hideCmdHost))
+                {
+                    Process.Start(new ProcessStartInfo("cmd.exe", "/c " + launchCmd) { UseShellExecute = true });
+                }
+                string appeared = WaitAndFocusWindow(keywords, 1800);
+                _forceFramePush = true;
+                return "Opened " + (string.IsNullOrEmpty(app) ? "app" : app) + (string.IsNullOrEmpty(appeared) ? "" : (" (window: " + appeared + ")"));
             }
 
             if (tool == "run_bash")

@@ -143,7 +143,38 @@ def capture_frame_payload() -> dict:
     }
 
 
-def _win32_unicode_type(text: str):
+_FORCE_FRAME = False
+
+
+def _is_terminal_title(title: str) -> bool:
+    low = (title or "").lower()
+    return any(tok in low for tok in ("powershell", "command prompt", "cmd.exe", "terminal", "bash", "ubuntu", "wsl"))
+
+
+def _clipboard_get() -> str:
+    if os.name == "nt":
+        proc = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", "Get-Clipboard -Raw"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return proc.stdout or ""
+    proc = subprocess.run("xclip -o -selection clipboard 2>/dev/null || xsel -ob 2>/dev/null || true", shell=True, capture_output=True, text=True, timeout=5)
+    return proc.stdout or ""
+
+
+def _clipboard_set(text: str):
+    if os.name == "nt":
+        encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
+        cmd = f"[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{encoded}')) | Set-Clipboard"
+        subprocess.run(["powershell.exe", "-NoProfile", "-Command", cmd], capture_output=True, timeout=5)
+        return
+    b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
+    subprocess.run(f"printf '%s' '{b64}' | base64 -d | xclip -i -selection clipboard 2>/dev/null || printf '%s' '{b64}' | base64 -d | xsel -ib 2>/dev/null || true", shell=True, timeout=5)
+
+
+def _win32_unicode_type(text: str, is_locked: bool = False):
     import ctypes.wintypes as wt
 
     class KEYBDINPUT(ctypes.Structure):
@@ -166,11 +197,15 @@ def _win32_unicode_type(text: str):
     INPUT_KEYBOARD = 1
     extra = ctypes.c_ulong(0)
     delay = 0.002 if len(text) > 36 else 0.006
+    is_terminal = _is_terminal_title(_get_foreground_title())
     for ch in text:
         if ch == "\\r":
             continue
         if ch == "\\n":
-            pyautogui.press("enter")
+            if not is_locked and not is_terminal:
+                pyautogui.hotkey("shift", "enter")
+            else:
+                pyautogui.press("enter")
             time.sleep(delay)
             continue
         if ch == "\\t":
@@ -253,14 +288,87 @@ def _list_windows_nt() -> list:
     return results
 
 
+def _focus_matching_window(keywords: list[str]) -> str:
+    if os.name != "nt" or not keywords:
+        return ""
+    wins = _list_windows_nt()
+    user32 = ctypes.windll.user32
+    for w in wins:
+        title = w.get("title", "")
+        if "JarvisPcAgent" in title:
+            continue
+        tlow = title.lower()
+        if any(k.lower() in tlow for k in keywords if k):
+            hwnd = int(w["windowId"])
+            user32.ShowWindow(hwnd, 9)
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+            return title
+    return ""
+
+
+def _wait_and_focus_window(keywords: list[str], timeout_s: float = 1.8) -> str:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        found = _focus_matching_window(keywords)
+        if found:
+            return found
+        time.sleep(0.22)
+    return ""
+
+
+def _resolve_windows_app(app: str) -> tuple[str, list[str]]:
+    a = (app or "").strip().lower()
+    mapping = {
+        "edge": ("msedge.exe", ["Microsoft Edge", "Edge"]),
+        "msedge": ("msedge.exe", ["Microsoft Edge", "Edge"]),
+        "chrome": ("chrome.exe", ["Google Chrome", "Chrome"]),
+        "notepad": ("notepad.exe", ["Notepad", "Bloknot"]),
+        "mousepad": ("notepad.exe", ["Notepad", "Bloknot"]),
+        "editor": ("notepad.exe", ["Notepad", "Bloknot"]),
+        "explorer": ("explorer.exe", ["File Explorer", "Explorer", "Desktop", "Documents", "This PC"]),
+        "files": ("explorer.exe", ["File Explorer", "Explorer", "Desktop", "Documents", "This PC"]),
+        "calculator": ("calc.exe", ["Calculator", "Kalkulyator"]),
+        "calc": ("calc.exe", ["Calculator", "Kalkulyator"]),
+        "galculator": ("calc.exe", ["Calculator", "Kalkulyator"]),
+        "paint": ("mspaint.exe", ["Paint"]),
+        "mspaint": ("mspaint.exe", ["Paint"]),
+        "taskmgr": ("taskmgr.exe", ["Task Manager"]),
+        "settings": ("cmd.exe /c start \"\" ms-settings:", ["Settings", "Parametr"]),
+        "cmd": ("cmd.exe", ["Command Prompt", "cmd.exe"]),
+        "powershell": ("powershell.exe", ["PowerShell", "Terminal"]),
+        "terminal": ("powershell.exe", ["PowerShell", "Terminal"]),
+        "code": ("cmd.exe /c start \"\" code", ["Visual Studio Code"]),
+        "vscode": ("cmd.exe /c start \"\" code", ["Visual Studio Code"]),
+        "word": ("cmd.exe /c start \"\" winword", ["Word"]),
+        "winword": ("cmd.exe /c start \"\" winword", ["Word"]),
+        "excel": ("cmd.exe /c start \"\" excel", ["Excel"]),
+        "powerpoint": ("cmd.exe /c start \"\" powerpnt", ["PowerPoint"]),
+    }
+    if a in mapping:
+        return mapping[a]
+    if a:
+        return (f'cmd.exe /c start "" "{a}"', [app])
+    return ("powershell.exe", ["PowerShell", "Terminal"])
+
+
 def run_tool(tool: str, args: dict):
-    try_attach_input_desktop()
+    global _FORCE_FRAME
+    is_locked, _ = try_attach_input_desktop()
     if tool == "desktop_screenshot":
         try:
             w, h = pyautogui.size()
         except Exception:
             w, h = 960, 540
-        return {"width": w, "height": h, "foregroundWindow": _get_foreground_title(), "note": "Captured live real PC frame"}
+        open_wins = [win["title"] for win in _list_windows_nt()[:12]]
+        _FORCE_FRAME = True
+        return {
+            "width": w,
+            "height": h,
+            "foregroundWindow": _get_foreground_title(),
+            "openWindows": open_wins,
+            "note": "Captured live real PC frame",
+        }
 
     if tool == "desktop_move":
         pyautogui.moveTo(int(args.get("x", 0)), int(args.get("y", 0)))
@@ -276,6 +384,7 @@ def run_tool(tool: str, args: dict):
             pyautogui.doubleClick(x=x, y=y)
         else:
             pyautogui.click(x=x, y=y, button="left")
+        _FORCE_FRAME = True
         return f"Clicked {btn} at ({x}, {y}) foreground={_get_foreground_title()}"
 
     if tool == "desktop_drag":
@@ -286,31 +395,50 @@ def run_tool(tool: str, args: dict):
         btn = str(args.get("button", "left"))
         pyautogui.moveTo(sx, sy)
         pyautogui.dragTo(ex, ey, duration=0.25, button="right" if btn == "right" else "left")
+        _FORCE_FRAME = True
         return f"Dragged {btn} from ({sx}, {sy}) to ({ex}, {ey})"
 
     if tool == "desktop_scroll":
         x = int(args.get("x", 640))
         y = int(args.get("y", 360))
         clicks = int(args.get("clicks", 3))
-        direction = str(args.get("direction", "down"))
-        amount = 120 * clicks if direction == "up" else -120 * clicks
-        pyautogui.scroll(amount, x=x, y=y)
+        direction = str(args.get("direction", "down")).lower()
+        if direction in ("left", "right"):
+            delta = (120 * clicks) if direction == "right" else (-120 * clicks)
+            if os.name == "nt":
+                ctypes.windll.user32.SetCursorPos(x, y)
+                ctypes.windll.user32.mouse_event(0x1000, 0, 0, ctypes.c_uint32(delta).value, 0)
+            else:
+                pyautogui.hscroll(clicks if direction == "right" else -clicks, x=x, y=y)
+        else:
+            amount = 120 * clicks if direction == "up" else -120 * clicks
+            pyautogui.scroll(amount, x=x, y=y)
+        _FORCE_FRAME = True
         return f"Scrolled {direction} at ({x}, {y})"
 
     if tool == "desktop_type":
         text = str(args.get("text", ""))
-        if os.name == "nt":
-            _win32_unicode_type(text)
+        use_paste = bool(args.get("paste"))
+        if use_paste:
+            if text:
+                _clipboard_set(text)
+                time.sleep(0.05)
+                pyautogui.hotkey("ctrl", "v")
+                time.sleep(0.06)
+        elif os.name == "nt":
+            _win32_unicode_type(text, is_locked)
         else:
             pyautogui.write(text, interval=0.005)
         if args.get("enter"):
             pyautogui.press("enter")
-        return f"Typed {len(text)} chars into {_get_foreground_title()}"
+        _FORCE_FRAME = True
+        return f"{'Pasted' if use_paste else 'Typed'} {len(text)} chars into {_get_foreground_title()}"
 
     if tool == "desktop_key":
         key = str(args.get("key", "enter"))
         if key.lower() == "win+l" and os.name == "nt":
             ctypes.windll.user32.LockWorkStation()
+            _FORCE_FRAME = True
             return "Locked workstation (Win+L)"
         key_map = {
             "enter": "enter",
@@ -349,7 +477,16 @@ def run_tool(tool: str, args: dict):
             pyautogui.hotkey(*parts)
         else:
             pyautogui.press(key_map.get(key.strip().lower(), key.strip().lower()))
+        _FORCE_FRAME = True
         return f"Sent key {key}"
+
+    if tool == "clipboard_get":
+        return _clipboard_get()
+
+    if tool == "clipboard_set":
+        txt = str(args.get("text", ""))
+        _clipboard_set(txt)
+        return f"Copied {len(txt)} chars to clipboard"
 
     if tool == "window_list":
         return {"windows": _list_windows_nt()}
@@ -385,6 +522,7 @@ def run_tool(tool: str, args: dict):
         else:
             user32.ShowWindow(hwnd, 9)
             user32.SetForegroundWindow(hwnd)
+        _FORCE_FRAME = True
         return f"{act} on {target['title']}"
 
     if tool == "unlock_pc":
@@ -398,39 +536,69 @@ def run_tool(tool: str, args: dict):
         if pin:
             pyautogui.write(pin, interval=0.01)
             pyautogui.press("enter")
+            _FORCE_FRAME = True
             return f"Unlocked PC with PIN/password ({len(pin)} chars)"
+        _FORCE_FRAME = True
         return "Woke up PC lock screen"
 
     if tool == "browser_navigate":
         url = str(args.get("url", "https://modelcontextprotocol.io"))
         webbrowser.open(url)
-        return f"Opened {url}"
+        focused = _wait_and_focus_window(["Chrome", "Microsoft Edge", "Firefox", "Brave", "Opera"], 1.8)
+        _FORCE_FRAME = True
+        return f"Opened {url}" + (f" (focused: {focused})" if focused else "")
 
     if tool == "open_app":
         app = str(args.get("app", "")).lower()
+        allow_dup = bool(args.get("allowDuplicate"))
+        file_path = str(args.get("filePath") or "")
+        url_arg = str(args.get("url") or "")
         if args.get("command"):
             subprocess.Popen(str(args["command"]), shell=True)
+            _FORCE_FRAME = True
             return f"Started {args['command']}"
         if app in ("edge", "chromium", "chrome", "browser"):
-            url = str(args.get("url") or "https://modelcontextprotocol.io")
+            if not url_arg and not allow_dup:
+                b_keys = ["Microsoft Edge", "Edge"] if app == "edge" else (["Google Chrome", "Chrome"] if app == "chrome" else ["Chrome", "Microsoft Edge", "Firefox", "Brave", "Opera"])
+                existing = _focus_matching_window(b_keys)
+                if existing:
+                    _FORCE_FRAME = True
+                    return f"Focused existing browser window: {existing}"
+            url = url_arg or "https://modelcontextprotocol.io"
             webbrowser.open(url)
-            return "Opened browser"
+            focused = _wait_and_focus_window(["Chrome", "Microsoft Edge", "Firefox", "Brave", "Opera"], 1.8)
+            _FORCE_FRAME = True
+            return f"Opened browser ({url})" + (f" [{focused}]" if focused else "")
+        if os.name == "nt":
+            launch_cmd, keywords = _resolve_windows_app(app)
+            if not file_path and not allow_dup:
+                existing = _focus_matching_window(keywords)
+                if existing:
+                    _FORCE_FRAME = True
+                    return f"Focused existing window: {existing}"
+            if app in ("notepad", "mousepad", "editor") and file_path:
+                subprocess.Popen(["notepad.exe", file_path])
+            elif app in ("explorer", "files"):
+                os.startfile(file_path or str(Path.home() / "Desktop"))
+            else:
+                subprocess.Popen(launch_cmd, shell=True)
+            appeared = _wait_and_focus_window(keywords, 1.8)
+            _FORCE_FRAME = True
+            return f"Opened {app or 'app'}" + (f" (window: {appeared})" if appeared else "")
         if app in ("notepad", "mousepad", "editor"):
-            target = str(args.get("filePath") or "")
-            cmd = ["notepad.exe", target] if os.name == "nt" else ["xdg-open", target or "."]
-            subprocess.Popen([c for c in cmd if c])
+            subprocess.Popen(["xdg-open", file_path or "."])
+            _FORCE_FRAME = True
             return "Opened editor"
         if app in ("explorer", "files"):
-            target = str(args.get("filePath") or str(Path.home() / "Desktop"))
-            if os.name == "nt":
-                os.startfile(target)
-            else:
-                subprocess.Popen(["xdg-open", target])
+            subprocess.Popen(["xdg-open", file_path or str(Path.home() / "Desktop")])
+            _FORCE_FRAME = True
             return "Opened files"
         if app in ("calculator", "calc", "galculator"):
-            subprocess.Popen("calc.exe" if os.name == "nt" else "galculator", shell=True)
+            subprocess.Popen("galculator", shell=True)
+            _FORCE_FRAME = True
             return "Opened calculator"
-        subprocess.Popen("powershell.exe" if os.name == "nt" else "bash", shell=True)
+        subprocess.Popen("bash", shell=True)
+        _FORCE_FRAME = True
         return "Opened terminal"
 
     if tool in ("run_bash", "run_powershell"):
@@ -519,6 +687,7 @@ async def connect_once():
         print("Connected! Streaming live screen & listening for MCP commands...")
 
         async def send_frames():
+            global _FORCE_FRAME
             prev_jpg = None
             prev_locked = None
             last_sent = 0.0
@@ -526,7 +695,10 @@ async def connect_once():
                 t0 = time.monotonic()
                 jpg, w, h, sw, sh, cx, cy, is_locked, desk_name = await asyncio.to_thread(capture_frame_raw)
                 now = time.monotonic()
-                if prev_jpg is None or is_locked != prev_locked or (now - last_sent) >= 1.8 or jpg != prev_jpg:
+                forced = _FORCE_FRAME
+                if forced:
+                    _FORCE_FRAME = False
+                if forced or prev_jpg is None or is_locked != prev_locked or (now - last_sent) >= 1.8 or jpg != prev_jpg:
                     payload = {
                         "type": "agent:frame",
                         "mimeType": "image/jpeg",

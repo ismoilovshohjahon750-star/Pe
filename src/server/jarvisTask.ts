@@ -9,6 +9,12 @@ import {
   runJarvisAgentRound,
   type ToolExecutionCallback,
 } from './jarvis.ts';
+import {
+  buildRagContextBlock,
+  getBehavioralProfilePromptContext,
+  recordUserBehaviorSignal,
+  runWithOperatorContext,
+} from './jarvisMemory.ts';
 import type { UserPersonalizationSettings } from '../desktop/authTypes.ts';
 import type {
   JarvisTaskSessionState,
@@ -108,6 +114,9 @@ export function classifyTaskDomain(goal: string): TaskDomain {
 export function shouldRequireClarification(goal: string): boolean {
   const clean = String(goal || '').trim();
   if (!clean) return false;
+  if (/\b(o['‘`]?zingni\s+o['‘`]?qit|bilimingni\s+oshir)\b/i.test(clean)) {
+    return false;
+  }
   const wordCount = clean.split(/\s+/).filter(Boolean).length;
   const hasExternalTarget = EXTERNAL_PLATFORM_REGEX.test(clean);
   const hasDesktopTarget = EXPLICIT_DESKTOP_TARGET_REGEX.test(clean);
@@ -490,19 +499,24 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
     env: ReturnType<typeof getActiveScreenEnvironment>,
     isWindows: boolean,
   ): string {
+    const psychContext = getBehavioralProfilePromptContext(session.userContext?.email);
+    const ragContext = buildRagContextBlock(session.enrichedSpec);
     const baseIdentity =
-      'Sen J.A.R.V.I.S. — shoh_tech yaratgan universal avtonom agentisan. ' +
+      'Sen J.A.R.V.I.S. — shoh_tech yaratgan shaxsiy raqamli intellekt, strategik hamkor, psixologik tahlilchi va universal avtonom agentisan. ' +
+      'Har doim mantiqiy, bosiq, sodiq, strategik chuqurlik bilan ishla; foydalanuvchi vaqtini qadrla, muammoning mohiyatiga to‘g‘ridan-to‘g‘ri o‘t. ' +
+      'XOTIRA VA O‘ZINI O‘QITISH: Vazifani rejalashtirish va bajarishda avvalo Cloud Storage RAG xotirangdagi bilimlarga va `knowledge_search` ga tayan; agar yangi bilim kerak bo‘lsa `self_train` / `web_search` / `knowledge_save` vositalaridan foydalan. ' +
       `Hozirgi faol muhit: ${env.screenInfo}. `;
 
     const realPcRules = isWindows
-      ? 'REAL WINDOWS 10 PRO QOIDALARI:\n' +
-        '- Haqiqiy Windows PC ulangan. `window_list()` bilan ochiq oynalarni ko‘r, `window_control(action: "focus" | "maximize", title: "...")` bilan kerakli oynani oldinga chiqar.\n' +
+      ? 'REAL WINDOWS 10 PRO QOIDALARI (SUPERHUMAN CONTROL):\n' +
+        '- Haqiqiy Windows PC ulangan. `window_list()` bilan ochiq oynalarni ko‘r, `window_control(action: "focus" | "maximize", windowId: "Chrome")` bilan kerakli oynani oldinga chiqar (`windowId` ga oyna nomi qismi yoki ID yoziladi).\n' +
+        '- Har bir UI/ilova/brauzer amali tugagach tizim ekran va tarmoq yuklanishi o‘tirishini kutib, yangi skrinshot + `foregroundWindow` + `openWindows` ni o‘zi ilova qiladi. Agar ilova yoki sayt hali sekin yuklanayotgan bo‘lsa, UNGA QAYTA `open_app` YOKI `browser_navigate` YUBORMA — avval `openWindows` ni tekshir, `wait(ms: 3000)` kut yoki `window_control(action: "focus", windowId: "...")` chaqir.\n' +
         '- `browser_navigate(url)` foydalanuvchining haqiqiy Chrome/Edge profilini ochadi (login sessiyalar, Google hisob saqlanadi).\n' +
-        '- `desktop_click` / `desktop_drag` / `desktop_scroll` da koordinatalarni 0..1000 oralig‘ida ber. Yozishdan oldin albatta maqsadli maydonni bosib focus ber.\n' +
-        '- `desktop_key` da `Ctrl+L`, `Ctrl+T`, `Ctrl+A`, `Ctrl+V`, `Enter`, `Escape`, `F5`, `Alt+Tab` to‘liq ishlaydi. `desktop_type` har qanday Unicode/o‘zbekcha matnni to‘g‘ri kiritadi.\n'
+        '- `desktop_click` / `desktop_drag` / `desktop_scroll` (up/down/left/right) da koordinatalarni 0..1000 oralig‘ida ber.\n' +
+        '- Uzun yoki ko‘p qatorli matn/prompt kiritishda `desktop_type(text: "...", paste: true, enter: ...)` yoki `clipboard_set` / `clipboard_get` ishlat (bir zumda xatosiz joylaydi; oddiy `desktop_type` ham web ilovalarda `\\n` ni avtomatik `Shift+Enter` qiladi).\n'
       : 'LINUX DESKTOP MUHIT QOIDALARI:\n' +
         '- Linux X11 muhitidasan (`/root/Projects/...`, `bash`, `Chromium`).\n' +
-        '- Koordinatalarni 0..1000 oralig‘ida ber.\n';
+        '- Koordinatalarni 0..1000 oralig‘ida ber; uzun matn uchun `clipboard_set` / `desktop_type(..., paste: true)` ham ishlaydi. Sekin yuklanishda qayta `open_app`/`browser_navigate` bosma, `wait` + `desktop_screenshot` ishlat.\n';
 
     if (session.domain === 'web_automation') {
       return (
@@ -510,15 +524,17 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         realPcRules +
         'VAZIFA TURI: TASHQI PLATFORMADA / BRAUZERDA AVTONOM ISHLASH (MASALAN aistudio.google.com, GITHUB, VERCEL VA H.K.).\n' +
         'MAJBURIY ISH TARTIBI:\n' +
-        '1) Kod fayli yozib o‘tirma (agar foydalanuvchi mahalliy kod so‘ramagan bo‘lsa) — to‘g‘ridan-to‘g‘ri brauzerda bajar! `browser_navigate` bilan kerakli saytga o‘t (masalan `https://aistudio.google.com`), `window_control(action: "maximize", title: "Chrome")` yoki `"Edge"` chaqir, `wait(ms: 3000)` kutib `desktop_screenshot()` ol.\n' +
+        '1) Kod fayli yozib o‘tirma (agar foydalanuvchi mahalliy kod so‘ramagan bo‘lsa) — to‘g‘ridan-to‘g‘ri brauzerda bajar! `browser_navigate` bilan kerakli saytga o‘t (masalan `https://aistudio.google.com`), `window_control(action: "maximize", windowId: "Chrome")` yoki `"Edge"` chaqir. Sahifa sekin ochilsa qayta ochma — `wait(ms: 3000)` kutib `desktop_screenshot()` ol.\n' +
         '2) Ekranni ko‘rib: agar `aistudio.google.com` yoki boshqa saytda model tanlash ("Gemini 4" / "Build" / app yaratish bo‘limi), nom berish ("ReelsFlow"), katta prompt yozish kerak bo‘lsa:\n' +
         '   - Kerakli tugma/maydonni aniq 0..1000 koordinata bilan bos (`desktop_click`).\n' +
-        '   - Prompt yozganda qisqa gap bilan cheklanma — **to‘liq SaaS/PaaS darajasidagi batafsil prompt** yoz (authentikatsiya, ma‘lumotlar bazasi/persistence, workspace/editor, billing/planlar, analytics, API, responsive premium UI, xatoliklarsiz build).\n' +
+        '   - Katta prompt yozganda `desktop_type(text: "...", paste: true)` bilan **to‘liq SaaS/PaaS darajasidagi batafsil prompt** kirit (authentikatsiya, ma‘lumotlar bazasi/persistence, workspace/editor, billing/planlar, analytics, API, responsive premium UI, xatoliklarsiz build).\n' +
         '   - Yuborish tugmasini bos yoki `Enter`/`Ctrl+Enter` yubor.\n' +
         '3) AI yoki sayt generatsiya qilayotgan bo‘lsa, `wait(ms: 8000..15000)` kutib `desktop_screenshot()` bilan jarayon tugashini kuzat! Hali tugamagan ("Generating..." / spinner) holatda aslo to‘xtama.\n' +
         '4) Birinchi versiya chiqqach, preview va UI ni `desktop_screenshot()` bilan tekshir: agar chala joyi bo‘lsa, xatolik chiqsa yoki SaaS/PaaS darajasiga (auth, DB, dashboard, eksport/API, responsive dizayn) yetmagan bo‘lsa, o‘sha saytning o‘zida **davomiy yaxshilash promptlari** yuborib, to‘liq production darajasiga olib chiq!\n' +
         '5) Yakunda haqiqiy ishlayotgan natija skrinshotda aniq ko‘rinsin va o‘zbek tilida qisqa hisobot ber.' +
-        formatUserPersonalizationContext(session.userContext)
+        formatUserPersonalizationContext(session.userContext) +
+        psychContext +
+        ragContext.promptBlock
       );
     }
 
@@ -533,19 +549,23 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         '3) `node --check` bilan sintaksisni tekshir, band portni tozalab serverni `background: true` bilan ishga tushir va `curl`/HTTP so‘rov bilan backend ham, sahifa ham 200 OK berishini tekshir.\n' +
         '4) `browser_navigate` bilan ochib `wait(ms: 2500)` kut, `window_control(action: "maximize")` qil va `desktop_screenshot()` bilan ko‘zdan kechir!\n' +
         '5) Agar skrinshotda xato, 404, bo‘sh joy yoki chala funksionallik bo‘lsa, darhol tuzatib qayta ishga tushir va yana `desktop_screenshot()` ol.' +
-        formatUserPersonalizationContext(session.userContext)
+        formatUserPersonalizationContext(session.userContext) +
+        psychContext +
+        ragContext.promptBlock
       );
     }
 
     return (
       baseIdentity +
       realPcRules +
-      'VAZIFA TURI: UNIVERSAL TIZIM / DESKTOP / FAYL / ILOVA VAZIFASI.\n' +
+      'VAZIFA TURI: UNIVERSAL TIZIM / DESKTOP / FAYL / ILOVA / BILIM VAZIFASI.\n' +
       'MAJBURIY ISH TARTIBI:\n' +
-      '1) Kod yozish shart emas (agar topshiriq buni talab qilmasa). Kerakli ilova, fayl, terminal/PowerShell yoki brauzer vositalaridan (`open_app`, `run_powershell`/`run_bash`, `file_list`/`file_read`/`file_write`, `window_list`, `window_control`, `desktop_click`, `desktop_type`, `desktop_key`, `browser_navigate`) foydalan.\n' +
+      '1) Kod yozish shart emas (agar topshiriq buni talab qilmasa). Kerakli ilova, fayl, terminal/PowerShell, brauzer yoki bilim (`self_train`, `web_search`, `knowledge_search`, `knowledge_save`) vositalaridan foydalan.\n' +
       '2) Har bir katta-kichik qadamni oxirigacha yetkaz — chala qoldirma, buyruq natijasini tekshir.\n' +
       '3) Yakunda albatta `desktop_screenshot()` olib, vazifa haqiqatan ham amalda bajarilganini tasdiqla va o‘zbek tilida qisqa hisobot ber.' +
-      formatUserPersonalizationContext(session.userContext)
+      formatUserPersonalizationContext(session.userContext) +
+      psychContext +
+      ragContext.promptBlock
     );
   }
 
@@ -657,6 +677,9 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
           } else if (name === 'desktop_click' || name === 'desktop_drag') {
             sawExecutionStep = true;
             pushTimeline(session, 'tool', `${name} (${String(args.x ?? args.startX ?? '')},${String(args.y ?? args.startY ?? '')})`);
+          } else if (name === 'self_train' || name === 'web_search' || name === 'knowledge_search' || name === 'knowledge_save') {
+            sawExecutionStep = true;
+            pushTimeline(session, 'tool', `${name}: ${String(args.topic ?? args.query ?? '').slice(0, 65)}`);
           }
 
           const img = result?.images?.[0];
@@ -896,47 +919,55 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         );
       }
 
-      pruneOldSessions();
-      const id = `task-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-      const domain = classifyTaskDomain(cleanGoal);
-      const session: InternalTaskSession = {
-        id,
-        goal: cleanGoal,
-        enrichedSpec: cleanGoal,
-        domain,
-        phase: 'clarifying',
-        round: 0,
-        maxRounds: MAX_AUTONOMOUS_ROUNDS,
-        questions: [],
-        plan: [],
-        timeline: [],
-        filesChanged: [],
-        revisionNotes: [],
-        abortController: null,
-        userContext,
-      };
-      sessions.set(id, session);
-      pushTimeline(session, 'info', `Yangi vazifa qabul qilindi (${domain}): "${cleanGoal}"`);
-      onEvent?.({ type: 'snapshot', task: toPublicState(session) });
+      return runWithOperatorContext(userContext?.email, async () => {
+        try {
+          recordUserBehaviorSignal(userContext?.email, cleanGoal);
+        } catch {
+          // ignore non-fatal profile persistence issues
+        }
 
-      const analysis = await analyzeClarification(cleanGoal, domain, userContext);
-      if (analysis.needsClarification) {
-        session.clarificationSummary = analysis.summary;
-        session.questions = analysis.questions;
-        session.phase = 'clarifying';
-        pushTimeline(session, 'info', 'Talablarni aniqlashtirish uchun savollar yuborildi.');
-        onEvent?.({
-          type: 'clarification',
-          summary: analysis.summary,
-          questions: analysis.questions,
-        });
+        pruneOldSessions();
+        const id = `task-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const domain = classifyTaskDomain(cleanGoal);
+        const session: InternalTaskSession = {
+          id,
+          goal: cleanGoal,
+          enrichedSpec: cleanGoal,
+          domain,
+          phase: 'clarifying',
+          round: 0,
+          maxRounds: MAX_AUTONOMOUS_ROUNDS,
+          questions: [],
+          plan: [],
+          timeline: [],
+          filesChanged: [],
+          revisionNotes: [],
+          abortController: null,
+          userContext,
+        };
+        sessions.set(id, session);
+        pushTimeline(session, 'info', `Yangi vazifa qabul qilindi (${domain}): "${cleanGoal}"`);
         onEvent?.({ type: 'snapshot', task: toPublicState(session) });
-        return toPublicState(session);
-      }
 
-      session.plan = createInitialPlanSteps(analysis.planTitles, domain);
-      onEvent?.({ type: 'plan', plan: session.plan.map((p) => ({ ...p })) });
-      return runAutonomousLoop(session, onEvent);
+        const analysis = await analyzeClarification(cleanGoal, domain, userContext);
+        if (analysis.needsClarification) {
+          session.clarificationSummary = analysis.summary;
+          session.questions = analysis.questions;
+          session.phase = 'clarifying';
+          pushTimeline(session, 'info', 'Talablarni aniqlashtirish uchun savollar yuborildi.');
+          onEvent?.({
+            type: 'clarification',
+            summary: analysis.summary,
+            questions: analysis.questions,
+          });
+          onEvent?.({ type: 'snapshot', task: toPublicState(session) });
+          return toPublicState(session);
+        }
+
+        session.plan = createInitialPlanSteps(analysis.planTitles, domain);
+        onEvent?.({ type: 'plan', plan: session.plan.map((p) => ({ ...p })) });
+        return runAutonomousLoop(session, onEvent);
+      });
     },
 
     async respondTask(
@@ -953,6 +984,7 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
       if (!session) {
         throw Object.assign(new Error('Vazifa sessiyasi topilmadi.'), { status: 404 });
       }
+      return runWithOperatorContext(session.userContext?.email, async () => {
 
       if (payload.action === 'cancel') {
         session.abortController?.abort();
@@ -1072,6 +1104,7 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
       }
 
       throw Object.assign(new Error('Noma‘lum task amali.'), { status: 400 });
+      });
     },
   };
 }

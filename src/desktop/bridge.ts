@@ -121,6 +121,8 @@ export function resolveMcpExecutionMode(
     'file_read',
     'file_write',
     'file_delete',
+    'clipboard_get',
+    'clipboard_set',
     'wait',
     'unlock_pc',
   ]);

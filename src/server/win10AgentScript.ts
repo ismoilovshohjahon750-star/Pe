@@ -40,6 +40,7 @@ public class Win32Input {
     public const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
     public const uint MOUSEEVENTF_RIGHTUP = 0x0010;
     public const uint MOUSEEVENTF_WHEEL = 0x0800;
+    public const uint MOUSEEVENTF_HWHEEL = 0x1000;
 }
 "@
 }
@@ -81,7 +82,8 @@ function Invoke-AgentTool($msg) {
     switch ($tool) {
         "desktop_screenshot" {
             $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-            return @{ width = $bounds.Width; height = $bounds.Height; note = "Captured live real Windows PC frame" }
+            $wins = @(Get-Process | Where-Object { $_.MainWindowTitle -ne "" -and $_.MainWindowHandle -ne 0 } | Select-Object -First 12 -ExpandProperty MainWindowTitle)
+            return @{ width = $bounds.Width; height = $bounds.Height; openWindows = $wins; note = "Captured live real Windows PC frame" }
         }
         "desktop_move" {
             [Win32Input]::SetCursorPos([int]$a.x, [int]$a.y) | Out-Null
@@ -120,16 +122,33 @@ function Invoke-AgentTool($msg) {
             $sy = if ($null -ne $a.y) { [int]$a.y } else { 360 }
             [Win32Input]::SetCursorPos($sx, $sy) | Out-Null
             $clicks = if ($null -ne $a.clicks) { [int]$a.clicks } else { 3 }
-            $delta = if ($a.direction -eq "up") { 120 * $clicks } else { -120 * $clicks }
-            [Win32Input]::mouse_event([Win32Input]::MOUSEEVENTF_WHEEL, 0, 0, [uint32]([BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$delta), 0)), [UIntPtr]::Zero)
+            $dir = ([string]$a.direction).ToLower()
+            $horiz = ($dir -eq "left" -or $dir -eq "right")
+            $delta = if ($dir -eq "up" -or $dir -eq "right") { 120 * $clicks } else { -120 * $clicks }
+            $evt = if ($horiz) { [Win32Input]::MOUSEEVENTF_HWHEEL } else { [Win32Input]::MOUSEEVENTF_WHEEL }
+            [Win32Input]::mouse_event($evt, 0, 0, [uint32]([BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$delta), 0)), [UIntPtr]::Zero)
             return "Scrolled $($a.direction) at ($sx, $sy)"
         }
         "desktop_type" {
             $txt = [string]$a.text
-            $escaped = $txt -replace '([+^%~(){}\\[\\]])', '{$1}'
-            [System.Windows.Forms.SendKeys]::SendWait($escaped)
+            if ($a.paste) {
+                Set-Clipboard -Value $txt
+                Start-Sleep -Milliseconds 50
+                [System.Windows.Forms.SendKeys]::SendWait("^v")
+            } else {
+                $escaped = $txt -replace '([+^%~(){}\\[\\]])', '{$1}'
+                [System.Windows.Forms.SendKeys]::SendWait($escaped)
+            }
             if ($a.enter) { [System.Windows.Forms.SendKeys]::SendWait("{ENTER}") }
             return "Typed $($txt.Length) chars"
+        }
+        "clipboard_get" {
+            return (Get-Clipboard -Raw)
+        }
+        "clipboard_set" {
+            $txt = [string]$a.text
+            Set-Clipboard -Value $txt
+            return "Copied $($txt.Length) chars to clipboard"
         }
         "desktop_key" {
             $k = [string]$a.key
@@ -143,7 +162,7 @@ function Invoke-AgentTool($msg) {
                 "PageUp" = "{PGUP}"; "PageDown" = "{PGDN}"; "Up" = "{UP}"; "ArrowUp" = "{UP}"; "Down" = "{DOWN}"; "ArrowDown" = "{DOWN}";
                 "Left" = "{LEFT}"; "ArrowLeft" = "{LEFT}"; "Right" = "{RIGHT}"; "ArrowRight" = "{RIGHT}";
                 "Ctrl+S" = "^s"; "Ctrl+C" = "^c"; "Ctrl+V" = "^v"; "Ctrl+A" = "^a"; "Ctrl+L" = "^l"; "Ctrl+T" = "^t"; "Ctrl+W" = "^w";
-                "Ctrl+Enter" = "^{ENTER}"; "Alt+F4" = "%{F4}"; "Alt+Tab" = "%{TAB}"; "F5" = "{F5}"; "F11" = "{F11}"; "Win" = "^{ESC}"
+                "Ctrl+Enter" = "^{ENTER}"; "Shift+Enter" = "+{ENTER}"; "Alt+F4" = "%{F4}"; "Alt+Tab" = "%{TAB}"; "F5" = "{F5}"; "F11" = "{F11}"; "Win" = "^{ESC}"
             }
             $send = if ($map.ContainsKey($k)) { $map[$k] } else { $k }
             [System.Windows.Forms.SendKeys]::SendWait($send)
@@ -172,6 +191,14 @@ function Invoke-AgentTool($msg) {
                 Start-Process powershell -ArgumentList "-NoExit", "-Command", ([string]$a.command)
                 return "Started $($a.command)"
             }
+            if (-not $a.filePath -and -not $a.url -and -not $a.allowDuplicate -and $app) {
+                $existing = Get-Process | Where-Object { $_.MainWindowTitle -like "*$app*" -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+                if ($null -ne $existing) {
+                    [Win32Input]::ShowWindow($existing.MainWindowHandle, 9) | Out-Null
+                    [Win32Input]::SetForegroundWindow($existing.MainWindowHandle) | Out-Null
+                    return "Focused existing window: $($existing.MainWindowTitle)"
+                }
+            }
             switch ($app) {
                 { $_ -in @("edge", "chromium", "chrome", "browser") } {
                     $targetUrl = if ($a.url) { [string]$a.url } else { "https://modelcontextprotocol.io" }
@@ -181,6 +208,9 @@ function Invoke-AgentTool($msg) {
                 { $_ -in @("notepad", "mousepad", "editor") } { Start-Process notepad ([string]$a.filePath); return "Opened Notepad" }
                 { $_ -in @("explorer", "files") } { Start-Process explorer ([string]$a.filePath); return "Opened Explorer" }
                 { $_ -in @("calculator", "calc", "galculator") } { Start-Process calc; return "Opened Calculator" }
+                { $_ -in @("paint", "mspaint") } { Start-Process mspaint; return "Opened Paint" }
+                { $_ -in @("taskmgr", "task manager") } { Start-Process taskmgr; return "Opened Task Manager" }
+                { $_ -in @("settings", "ms-settings") } { Start-Process "ms-settings:"; return "Opened Settings" }
                 default { Start-Process powershell; return "Opened PowerShell" }
             }
         }

@@ -34,6 +34,13 @@ import {
   transcribeJarvisAudio,
   type JarvisChatMessage,
 } from './src/server/jarvis.ts';
+import {
+  deleteCloudKnowledge,
+  getPsychProfile,
+  listCloudKnowledge,
+  runAutonomousSelfTraining,
+  searchCloudKnowledge,
+} from './src/server/jarvisMemory.ts';
 import { defaultTaskManager } from './src/server/jarvisTask.ts';
 import { getSettingsKeys, saveSettingsKeys } from './src/server/settingsManager.ts';
 import {
@@ -755,6 +762,89 @@ async function startServer() {
     try {
       const task = await defaultTaskManager.respondTask(taskId, payload);
       res.json({ task });
+    } catch (err) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  });
+
+  app.get('/api/jarvis/memory', (req, res) => {
+    const sessionUser = getVerifiedSessionUser(extractBearerToken(req.headers.authorization));
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const profile = getPsychProfile(sessionUser?.email);
+    if (q) {
+      const found = searchCloudKnowledge(q, undefined, 40);
+      res.json({ entries: found.entries, totalCount: found.totalCount, profile });
+      return;
+    }
+    const entries = listCloudKnowledge(60);
+    res.json({ entries, totalCount: entries.length, profile });
+  });
+
+  app.delete('/api/jarvis/memory/:id', (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!id) {
+      res.status(400).json({ error: 'Bilim ID si ko‘rsatilmagan.' });
+      return;
+    }
+    const removed = deleteCloudKnowledge(id);
+    if (!removed) {
+      res.status(404).json({ error: 'Bilim yozuvi topilmadi.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/jarvis/self-train', async (req, res) => {
+    const topic = String(req.body?.topic || '').trim();
+    const depth = req.body?.depth === 'deep' ? 'deep' : 'standard';
+    if (!topic) {
+      res.status(400).json({ error: 'O‘qitish uchun mavzu kiritilishi shart.' });
+      return;
+    }
+    const sessionUser = getVerifiedSessionUser(extractBearerToken(req.headers.authorization));
+    const wantsStream =
+      req.body?.stream === true ||
+      String(req.headers.accept || '').includes('text/event-stream');
+
+    if (wantsStream) {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+      });
+      res.flushHeaders?.();
+      res.write(': connected\n\n');
+      const sendSse = (event: string, data: unknown) => {
+        if (!res.writableEnded) {
+          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        }
+      };
+
+      try {
+        const result = await runAutonomousSelfTraining({
+          topic,
+          depth,
+          ownerEmail: sessionUser?.email,
+          onProgress: (ev) => sendSse('progress', ev),
+        });
+        sendSse('done', result);
+      } catch (err) {
+        const formatted = formatGeminiError(err);
+        sendSse('error', { status: formatted.status, error: formatted.message });
+      } finally {
+        if (!res.writableEnded) res.end();
+      }
+      return;
+    }
+
+    try {
+      const result = await runAutonomousSelfTraining({
+        topic,
+        depth,
+        ownerEmail: sessionUser?.email,
+      });
+      res.json(result);
     } catch (err) {
       const formatted = formatGeminiError(err);
       res.status(formatted.status).json({ error: formatted.message });

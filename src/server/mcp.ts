@@ -5,6 +5,15 @@ import { resolveMcpExecutionMode } from '../desktop/bridge.ts';
 import { getWindowsLayoutSummary } from '../desktop/engine.ts';
 import type { AppId } from '../desktop/types.ts';
 import { desktopStore } from './desktopStore.ts';
+import {
+  applyAiPsychUpdate,
+  getActiveOperatorEmail,
+  listCloudKnowledge,
+  performWebSearch,
+  runAutonomousSelfTraining,
+  saveCloudKnowledge,
+  searchCloudKnowledge,
+} from './jarvisMemory.ts';
 import { realLinuxDesktop } from './realLinuxDesktop.ts';
 import { realWin10Bridge } from './realWin10Bridge.ts';
 
@@ -104,12 +113,14 @@ const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'desktop_type',
-    description: 'Type text (supports multi-line) into the currently focused window or device.',
+    description:
+      'Type text into the focused window or device. Multi-line text safely uses Shift+Enter in chat/browser inputs (use paste: true for instant clipboard paste on long text).',
     inputSchema: {
       type: 'object',
       properties: {
         text: { type: 'string', description: 'Text to type' },
         enter: { type: 'boolean', description: 'Press Return after typing' },
+        paste: { type: 'boolean', description: 'Use clipboard Ctrl+V paste for fast exact multiline input' },
         device: DEVICE_SELECTOR_PROP,
       },
       required: ['text'],
@@ -118,7 +129,7 @@ const MCP_TOOLS: McpToolDef[] = [
   {
     name: 'desktop_key',
     description:
-      'Press a keyboard key or shortcut (e.g. Return, Escape, Tab, Ctrl+C, Ctrl+S, Ctrl+L, Ctrl+Shift+T, Alt+F4, Alt+Tab, Super, F5, Up, Down).',
+      'Press a keyboard key or shortcut (e.g. Return, Escape, Tab, Ctrl+C, Ctrl+V, Ctrl+A, Ctrl+S, Ctrl+L, Ctrl+T, Ctrl+W, Ctrl+F, Ctrl+Shift+T, Alt+F4, Alt+Tab, Win+R, Win+D, Win+L, F5, F11, Up, Down).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -131,18 +142,19 @@ const MCP_TOOLS: McpToolDef[] = [
   {
     name: 'open_app',
     description:
-      'Launch an application on the active desktop or connected device (terminal, chromium, files, mousepad, calculator, taskmgr, settings) or any custom command.',
+      'Launch or focus an application on Windows PC or Linux desktop (chrome, edge, notepad, explorer, calculator, terminal, powershell, cmd, settings, taskmgr, paint, code, telegram, or any installed app/command). Automatically avoids duplicate launches if already open unless allowDuplicate is true.',
     inputSchema: {
       type: 'object',
       properties: {
         app: {
           type: 'string',
           description:
-            'App name: terminal, chromium, files, mousepad, calculator, taskmgr, settings (or custom app name)',
+            'App name: chrome, edge, chromium, terminal, powershell, files, explorer, notepad, mousepad, calculator, taskmgr, settings, paint, code, telegram, or custom app/command',
         },
-        command: { type: 'string', description: 'Optional arbitrary bash/GUI command to launch' },
+        command: { type: 'string', description: 'Optional arbitrary bash/PowerShell/GUI command to launch' },
         filePath: { type: 'string', description: 'Optional file path for editor or folder path for files' },
         url: { type: 'string', description: 'Optional URL when opening browser' },
+        allowDuplicate: { type: 'boolean', description: 'Launch a new window even if an instance is already open (default false)' },
         device: DEVICE_SELECTOR_PROP,
       },
       required: ['app'],
@@ -150,7 +162,7 @@ const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'window_list',
-    description: 'List all currently open Linux X11 windows with windowId, title, pid, geometry (x, y, width, height), and active status.',
+    description: 'List all currently visible windows with windowId, title, pid, geometry (x, y, width, height), and active status (works on both Windows PC and Linux).',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -159,11 +171,11 @@ const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'window_control',
-    description: 'Focus, minimize, maximize, move, resize, or close any open Linux X11 window by windowId, title substring, or "active".',
+    description: 'Focus, minimize, maximize, move, resize, or close any open window by windowId, title substring, or "active" (works on both Windows PC and Linux).',
     inputSchema: {
       type: 'object',
       properties: {
-        windowId: { type: 'string', description: 'Numeric X11 windowId, partial window title, or "active"' },
+        windowId: { type: 'string', description: 'Window ID, partial window title, or "active"' },
         action: { type: 'string', enum: ['focus', 'minimize', 'maximize', 'close', 'move', 'resize'] },
         x: { type: 'number' },
         y: { type: 'number' },
@@ -279,17 +291,193 @@ const MCP_TOOLS: McpToolDef[] = [
     },
   },
   {
-    name: 'wait',
-    description: 'Pause execution for ms milliseconds (100..10000) while waiting for apps, pages, or commands to update on screen.',
+    name: 'clipboard_get',
+    description: 'Read current text contents from the OS clipboard on Windows PC or Linux desktop.',
     inputSchema: {
       type: 'object',
       properties: {
-        ms: { type: 'number', description: 'Milliseconds to wait (default 1000, max 10000)' },
+        device: DEVICE_SELECTOR_PROP,
+      },
+    },
+  },
+  {
+    name: 'clipboard_set',
+    description: 'Write text into the OS clipboard on Windows PC or Linux desktop (ready for instant Ctrl+V paste).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'Text to copy to clipboard' },
+        device: DEVICE_SELECTOR_PROP,
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'wait',
+    description: 'Pause execution for ms milliseconds (100..15000) while waiting for apps, pages, or commands to update on screen.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ms: { type: 'number', description: 'Milliseconds to wait (default 1500, max 15000)' },
         device: { type: 'string', description: 'Optional device selector when executing concurrently' },
       },
     },
   },
+  {
+    name: 'web_search',
+    description:
+      'Search the live web for up-to-date documentation, engineering articles, architecture benchmarks, and verified sources.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Search query in English or Uzbek' },
+        focus: { type: 'string', description: 'Optional focus area e.g. security, architecture, benchmarks' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'self_train',
+    description:
+      'Execute the 4-stage Autonomous Self-Training Protocol ("O‘zingni o‘qit" / "Bilimingni oshir"): (1) live Web Search, (2) AI-to-AI Socratic dialectic exposing weak points & fixes, (3) synthesis & structuring, (4) Cloud Storage JSON+Markdown persistence.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        topic: { type: 'string', description: 'Topic or technology to deeply study and master' },
+        depth: {
+          type: 'string',
+          enum: ['standard', 'deep'],
+          description: 'standard (1 dialectic round) or deep (2 adversarial dialectic rounds)',
+        },
+      },
+      required: ['topic'],
+    },
+  },
+  {
+    name: 'knowledge_search',
+    description:
+      'Search J.A.R.V.I.S. Cloud Storage Knowledge Base (RAG memory) BEFORE answering complex questions. Returns matching learned entries and metadata.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Keywords or question to look up in Cloud Storage memory' },
+        tags: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional tag filters',
+        },
+        limit: { type: 'number', description: 'Max entries to return (default 4)' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'knowledge_save',
+    description:
+      'Persist synthesized structured knowledge (Markdown + JSON metadata with tags and date) directly into Cloud Storage memory.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        topic: { type: 'string', description: 'Knowledge topic title' },
+        summary: { type: 'string', description: 'Concise 2-3 sentence strategic summary' },
+        contentMarkdown: { type: 'string', description: 'Structured markdown insights and actionable takeaways' },
+        tags: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Relevant lowercase tags',
+        },
+        dialecticNotes: { type: 'string', description: 'Optional critical edge-case or dialectic insights' },
+      },
+      required: ['topic', 'summary', 'contentMarkdown'],
+    },
+  },
+  {
+    name: 'psych_profile_update',
+    description:
+      'Update the user’s dynamic behavioral & psychological profile when observing communication style, mood, fatigue, hidden intent hypotheses, or proactive next steps.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        communicationStyle: {
+          type: 'string',
+          enum: ['concise', 'balanced', 'detailed'],
+          description: 'Preferred answer length and density',
+        },
+        technicalDepth: {
+          type: 'string',
+          enum: ['beginner', 'intermediate', 'advanced'],
+          description: 'User technical expertise level',
+        },
+        humorReceptivity: {
+          type: 'string',
+          enum: ['low', 'moderate', 'high'],
+        },
+        detectedMood: {
+          type: 'string',
+          enum: ['calm', 'focused', 'curious', 'hesitant', 'frustrated', 'tired', 'excited'],
+        },
+        fatigueLevel: {
+          type: 'string',
+          enum: ['low', 'moderate', 'high'],
+        },
+        interests: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Detected user interests or focus domains',
+        },
+        hiddenIntentNote: {
+          type: 'string',
+          description: 'Underlying strategic goal or unspoken concern detected from user phrasing',
+        },
+        proactiveNextStep: {
+          type: 'string',
+          description: 'Predicted next step the user will likely need',
+        },
+        adaptationNote: {
+          type: 'string',
+          description: 'Durable note on how J.A.R.V.I.S. should adapt responses for this user',
+        },
+      },
+    },
+  },
 ];
+
+let sandboxClipboardText = '';
+
+function sleepMs(ms: number): Promise<void> {
+  return ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve();
+}
+
+function getPostActionSettleMs(name: string, args: Record<string, unknown>, target: 'real-win10' | 'linux'): number {
+  const isWin = target === 'real-win10';
+  switch (name) {
+    case 'browser_navigate':
+      return isWin ? 2800 : 1800;
+    case 'open_app':
+      return isWin ? 2200 : 1000;
+    case 'unlock_pc':
+      return 1800;
+    case 'window_control':
+      return isWin ? 850 : 380;
+    case 'desktop_key': {
+      const k = String(args.key || '').toLowerCase();
+      if (/(enter|return|win|alt\+tab|f5|ctrl\+t|ctrl\+w|ctrl\+r)/.test(k)) {
+        return isWin ? 1050 : 550;
+      }
+      return isWin ? 600 : 280;
+    }
+    case 'desktop_type':
+      if (args.enter) return isWin ? 950 : 650;
+      return args.paste ? (isWin ? 600 : 300) : (isWin ? 450 : 250);
+    case 'desktop_click':
+      return args.button === 'double' ? (isWin ? 1200 : 650) : (isWin ? 750 : 350);
+    case 'desktop_drag':
+    case 'desktop_scroll':
+      return isWin ? 550 : 280;
+    default:
+      return 0;
+  }
+}
 
 // Active Legacy SSE sessions for /sse + /messages
 const sseClients = new Map<string, Response>();
@@ -306,6 +494,112 @@ function verifyMcpAuth(req: Request): boolean {
 async function callMcpTool(name: string, args: Record<string, unknown>) {
   const started = Date.now();
   try {
+    // Cloud Intelligence, RAG Memory, Web Search, Self-Training & Psychological Adaptation tools run server-side
+    if (name === 'web_search') {
+      const query = String(args.query ?? '').trim();
+      const focus = typeof args.focus === 'string' ? args.focus : undefined;
+      const result = await performWebSearch(query, focus);
+      desktopStore.logActivity('mcp', name, query.slice(0, 90), `${result.sources.length} sources (${result.provider})`, 'ok', Date.now() - started);
+      return {
+        content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+      };
+    }
+
+    if (name === 'self_train') {
+      const topic = String(args.topic ?? '').trim();
+      const depth = args.depth === 'deep' ? 'deep' : 'standard';
+      const trained = await runAutonomousSelfTraining({
+        topic,
+        depth,
+        ownerEmail: getActiveOperatorEmail(),
+      });
+      desktopStore.logActivity(
+        'mcp',
+        name,
+        `${topic.slice(0, 80)} (${depth})`,
+        `Saved ${trained.entry.filename}`,
+        'ok',
+        Date.now() - started,
+      );
+      return {
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(
+              {
+                ok: true,
+                filename: trained.entry.filename,
+                topic: trained.entry.topic,
+                tags: trained.entry.tags,
+                summary: trained.entry.summary,
+                dialecticRounds: trained.dialecticRounds,
+                webSourcesCount: trained.webSourcesCount,
+                sources: trained.entry.sources.slice(0, 8),
+                stagesCompleted: trained.stages.map((s) => `${s.stage}. ${s.title}`),
+                contentExcerpt: trained.entry.contentMarkdown.slice(0, 1800),
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+      };
+    }
+
+    if (name === 'knowledge_search') {
+      const query = String(args.query ?? '').trim();
+      const tags = Array.isArray(args.tags) ? args.tags.map(String) : undefined;
+      const limit = args.limit !== undefined ? Number(args.limit) : 4;
+      const res = query
+        ? searchCloudKnowledge(query, tags, limit)
+        : { entries: listCloudKnowledge(limit).map((e) => ({ ...e, score: 1 })), totalCount: listCloudKnowledge(200).length };
+      desktopStore.logActivity('mcp', name, query.slice(0, 80) || '*', `${res.entries.length}/${res.totalCount} matched`, 'ok', Date.now() - started);
+      return {
+        content: [{ type: 'text', text: JSON.stringify(res, null, 2) }],
+      };
+    }
+
+    if (name === 'knowledge_save') {
+      const entry = saveCloudKnowledge({
+        topic: String(args.topic ?? 'Yangi bilim'),
+        summary: String(args.summary ?? ''),
+        contentMarkdown: String(args.contentMarkdown ?? ''),
+        tags: Array.isArray(args.tags) ? args.tags.map(String) : [],
+        dialecticNotes: typeof args.dialecticNotes === 'string' ? args.dialecticNotes : '',
+        trainedBy: getActiveOperatorEmail(),
+      });
+      desktopStore.logActivity('mcp', name, entry.topic.slice(0, 80), entry.filename, 'ok', Date.now() - started);
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ ok: true, id: entry.id, filename: entry.filename, tags: entry.tags }, null, 2) }],
+      };
+    }
+
+    if (name === 'psych_profile_update') {
+      const updated = applyAiPsychUpdate(getActiveOperatorEmail(), {
+        communicationStyle: args.communicationStyle as 'concise' | 'balanced' | 'detailed' | undefined,
+        technicalDepth: args.technicalDepth as 'beginner' | 'intermediate' | 'advanced' | undefined,
+        humorReceptivity: args.humorReceptivity as 'low' | 'moderate' | 'high' | undefined,
+        detectedMood: args.detectedMood as
+          | 'calm'
+          | 'focused'
+          | 'curious'
+          | 'hesitant'
+          | 'frustrated'
+          | 'tired'
+          | 'excited'
+          | undefined,
+        fatigueLevel: args.fatigueLevel as 'low' | 'moderate' | 'high' | undefined,
+        interests: Array.isArray(args.interests) ? args.interests.map(String) : undefined,
+        hiddenIntentNote: typeof args.hiddenIntentNote === 'string' ? args.hiddenIntentNote : undefined,
+        proactiveNextStep: typeof args.proactiveNextStep === 'string' ? args.proactiveNextStep : undefined,
+        adaptationNote: typeof args.adaptationNote === 'string' ? args.adaptationNote : undefined,
+      });
+      desktopStore.logActivity('mcp', name, updated.ownerEmail, `mood=${updated.detectedMood}, style=${updated.communicationStyle}`, 'ok', Date.now() - started);
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ ok: true, profile: updated }, null, 2) }],
+      };
+    }
+
     const target = realWin10Bridge.getExecutionTarget();
     const deviceSelector = typeof args.device === 'string' && args.device.trim() ? args.device.trim() : undefined;
     const requestedRealDevice =
@@ -384,7 +678,14 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
           const button =
             args.button === 'right' || args.button === 'middle' ? args.button : 'left';
           linuxSummary = await realLinuxDesktop.dragMouse(startX, startY, endX, endY, button);
-          linuxResult = { content: [{ type: 'text', text: linuxSummary }] };
+          await sleepMs(getPostActionSettleMs('desktop_drag', args, 'linux'));
+          const frame = await realLinuxDesktop.captureScreenshotFrame(true);
+          linuxResult = {
+            content: [
+              { type: 'image', data: frame.data, mimeType: frame.mimeType },
+              { type: 'text', text: linuxSummary },
+            ],
+          };
           break;
         }
         case 'desktop_scroll': {
@@ -399,20 +700,47 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
               : 'down';
           const clicks = Number(args.clicks ?? 3);
           linuxSummary = await realLinuxDesktop.scrollDirection(x, y, dir, clicks);
-          linuxResult = { content: [{ type: 'text', text: linuxSummary }] };
+          await sleepMs(getPostActionSettleMs('desktop_scroll', args, 'linux'));
+          const frame = await realLinuxDesktop.captureScreenshotFrame(true);
+          linuxResult = {
+            content: [
+              { type: 'image', data: frame.data, mimeType: frame.mimeType },
+              { type: 'text', text: linuxSummary },
+            ],
+          };
           break;
         }
         case 'desktop_type': {
           const text = String(args.text ?? '');
           const enter = Boolean(args.enter);
           linuxSummary = await realLinuxDesktop.typeText(text, enter);
-          linuxResult = { content: [{ type: 'text', text: linuxSummary }] };
+          await sleepMs(getPostActionSettleMs('desktop_type', args, 'linux'));
+          const [frame, meta] = await Promise.all([
+            realLinuxDesktop.captureScreenshotFrame(true),
+            realLinuxDesktop.getSnapshotMeta(),
+          ]);
+          linuxResult = {
+            content: [
+              { type: 'image', data: frame.data, mimeType: frame.mimeType },
+              { type: 'text', text: `${linuxSummary} | activeWindow=${meta.activeWindow}` },
+            ],
+          };
           break;
         }
         case 'desktop_key': {
           const key = String(args.key ?? 'Return');
           linuxSummary = await realLinuxDesktop.pressKey(key);
-          linuxResult = { content: [{ type: 'text', text: linuxSummary }] };
+          await sleepMs(getPostActionSettleMs('desktop_key', args, 'linux'));
+          const [frame, meta] = await Promise.all([
+            realLinuxDesktop.captureScreenshotFrame(true),
+            realLinuxDesktop.getSnapshotMeta(),
+          ]);
+          linuxResult = {
+            content: [
+              { type: 'image', data: frame.data, mimeType: frame.mimeType },
+              { type: 'text', text: `${linuxSummary} | activeWindow=${meta.activeWindow}` },
+            ],
+          };
           break;
         }
         case 'open_app': {
@@ -421,7 +749,20 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
           const url = typeof args.url === 'string' ? args.url : undefined;
           const command = typeof args.command === 'string' ? args.command : undefined;
           linuxSummary = await realLinuxDesktop.openApp(app, { filePath, url, command });
-          linuxResult = { content: [{ type: 'text', text: linuxSummary }] };
+          await sleepMs(getPostActionSettleMs('open_app', args, 'linux'));
+          const [frame, meta] = await Promise.all([
+            realLinuxDesktop.captureScreenshotFrame(true),
+            realLinuxDesktop.getSnapshotMeta(),
+          ]);
+          linuxResult = {
+            content: [
+              { type: 'image', data: frame.data, mimeType: frame.mimeType },
+              {
+                type: 'text',
+                text: JSON.stringify({ message: linuxSummary, activeWindow: meta.activeWindow, windows: meta.windows.map((w) => w.title) }),
+              },
+            ],
+          };
           break;
         }
         case 'window_list': {
@@ -449,7 +790,14 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
             width: args.width !== undefined ? Number(args.width) : undefined,
             height: args.height !== undefined ? Number(args.height) : undefined,
           });
-          linuxResult = { content: [{ type: 'text', text: linuxSummary }] };
+          await sleepMs(getPostActionSettleMs('window_control', args, 'linux'));
+          const frame = await realLinuxDesktop.captureScreenshotFrame(true);
+          linuxResult = {
+            content: [
+              { type: 'image', data: frame.data, mimeType: frame.mimeType },
+              { type: 'text', text: linuxSummary },
+            ],
+          };
           break;
         }
         case 'run_bash':
@@ -538,12 +886,39 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
         case 'browser_navigate': {
           const url = String(args.url ?? 'https://modelcontextprotocol.io');
           linuxSummary = await realLinuxDesktop.openApp('chromium', { url });
+          await sleepMs(getPostActionSettleMs('browser_navigate', args, 'linux'));
+          const [frame, meta] = await Promise.all([
+            realLinuxDesktop.captureScreenshotFrame(true),
+            realLinuxDesktop.getSnapshotMeta(),
+          ]);
+          linuxResult = {
+            content: [
+              { type: 'image', data: frame.data, mimeType: frame.mimeType },
+              {
+                type: 'text',
+                text: JSON.stringify({ message: linuxSummary, activeWindow: meta.activeWindow, windows: meta.windows.map((w) => w.title) }),
+              },
+            ],
+          };
+          break;
+        }
+        case 'clipboard_get': {
+          const clip = await realLinuxDesktop.runBash('xclip -o -selection clipboard 2>/dev/null || xsel -ob 2>/dev/null || true');
+          linuxSummary = `Clipboard (${clip.stdout.length} chars)`;
+          linuxResult = { content: [{ type: 'text', text: clip.stdout }] };
+          break;
+        }
+        case 'clipboard_set': {
+          const clipText = String(args.text ?? '');
+          const b64 = Buffer.from(clipText, 'utf8').toString('base64');
+          await realLinuxDesktop.runBash(`printf '%s' ${JSON.stringify(b64)} | base64 -d | xclip -i -selection clipboard 2>/dev/null || printf '%s' ${JSON.stringify(b64)} | base64 -d | xsel -ib 2>/dev/null || true`);
+          linuxSummary = `Copied ${clipText.length} chars to clipboard`;
           linuxResult = { content: [{ type: 'text', text: linuxSummary }] };
           break;
         }
         case 'wait': {
-          const ms = Math.max(100, Math.min(10000, Number(args.ms ?? 1000)));
-          await new Promise((r) => setTimeout(r, ms));
+          const ms = Math.max(100, Math.min(15000, Number(args.ms ?? 1500)));
+          await sleepMs(ms);
           linuxSummary = `Waited ${ms}ms`;
           linuxResult = { content: [{ type: 'text', text: linuxSummary }] };
           break;
@@ -569,8 +944,8 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
 
     if (mode === 'real-win10') {
       if (name === 'wait') {
-        const ms = Math.max(100, Math.min(10000, Number(args.ms ?? 1000)));
-        await new Promise((r) => setTimeout(r, ms));
+        const ms = Math.max(100, Math.min(15000, Number(args.ms ?? 1500)));
+        await sleepMs(ms);
         const msg = `Waited ${ms}ms`;
         desktopStore.logActivity('mcp', name, 'real-win10', msg, 'ok', Date.now() - started);
         return { content: [{ type: 'text', text: msg }] };
@@ -578,19 +953,20 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
 
       const cleanArgs = { ...args };
       delete cleanArgs.device;
-      const beforeTs = realWin10Bridge.getLatestFrame()?.timestamp ?? 0;
 
       if (name === 'desktop_screenshot') {
+        await sleepMs(260);
+        const postWaitTs = Date.now();
         let agentMeta: unknown = null;
         try {
           agentMeta = await realWin10Bridge.executeOnAgent('desktop_screenshot', cleanArgs);
         } catch {
           // fallback to cached metadata if transient
         }
-        const frame = await realWin10Bridge.waitForFreshFrame(beforeTs, 450);
+        const frame = await realWin10Bridge.waitForFreshFrame(postWaitTs, 1500);
         const status = realWin10Bridge.getStatus();
         if (frame?.data) {
-          const summary = `Captured real device frame (${frame.width}x${frame.height})`;
+          const summary = `Captured settled real device frame (${frame.width}x${frame.height})`;
           desktopStore.logActivity('mcp', name, 'real-win10', summary, 'ok', Date.now() - started);
           return {
             content: [
@@ -635,14 +1011,28 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
         'unlock_pc',
       ]);
       const content: Array<Record<string, unknown>> = [];
+      let postScreenMeta: unknown = null;
       if (!allFailed && visualActions.has(name)) {
-        const settleWaitMs = name === 'browser_navigate' || name === 'open_app' ? 1100 : 450;
-        const freshFrame = await realWin10Bridge.waitForFreshFrame(beforeTs, settleWaitMs);
+        // Wait for Windows UI + network rendering to genuinely settle BEFORE recording timestamp for the fresh screenshot
+        const settleMs = getPostActionSettleMs(name, cleanArgs, 'real-win10');
+        await sleepMs(settleMs);
+        const postSettleTs = Date.now();
+        try {
+          postScreenMeta = await realWin10Bridge.executeOnAgent('desktop_screenshot', {});
+        } catch {
+          // ignore if locked/transitioning
+        }
+        const freshFrame = await realWin10Bridge.waitForFreshFrame(postSettleTs, 1600);
         if (freshFrame?.data) {
           content.push({ type: 'image', data: freshFrame.data, mimeType: freshFrame.mimeType });
         }
       }
-      content.push({ type: 'text', text: textOut });
+      content.push({
+        type: 'text',
+        text: postScreenMeta
+          ? `${textOut}\n[Post-action screen state: ${JSON.stringify(postScreenMeta)}]`
+          : textOut,
+      });
 
       desktopStore.logActivity(
         'mcp',
@@ -832,6 +1222,24 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
         const clearFirst = Boolean(args.clearFirst);
         desktopStore.addPaintStroke({ color, width, points }, clearFirst);
         summary = `Drew ${points.length}-point stroke (${color})`;
+        result = { content: [{ type: 'text', text: summary }] };
+        break;
+      }
+      case 'clipboard_get': {
+        summary = `Read clipboard (${sandboxClipboardText.length} chars)`;
+        result = { content: [{ type: 'text', text: sandboxClipboardText }] };
+        break;
+      }
+      case 'clipboard_set': {
+        sandboxClipboardText = String(args.text ?? '');
+        summary = `Copied ${sandboxClipboardText.length} chars to clipboard`;
+        result = { content: [{ type: 'text', text: summary }] };
+        break;
+      }
+      case 'wait': {
+        const ms = Math.max(100, Math.min(15000, Number(args.ms ?? 1000)));
+        await sleepMs(ms);
+        summary = `Waited ${ms}ms`;
         result = { content: [{ type: 'text', text: summary }] };
         break;
       }

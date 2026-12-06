@@ -44,6 +44,11 @@ test('J.A.R.V.I.S. exposes every MCP tool with matching schema declarations', ()
     const decl = jarvisTools.find((t) => t.name === toolName);
     assert.ok(decl?.parameters?.properties?.device, `Expected "device" param on ${toolName}`);
   }
+  for (const cogTool of ['web_search', 'self_train', 'knowledge_search', 'knowledge_save', 'psych_profile_update']) {
+    assert.ok(jarvisNames.includes(cogTool), `Missing cognitive MCP tool: ${cogTool}`);
+  }
+  const knowledgeSaveDecl = jarvisTools.find((t) => t.name === 'knowledge_save');
+  assert.ok(knowledgeSaveDecl?.parameters?.properties?.tags?.items, 'Expected array items schema on tags');
 });
 
 test('buildGeminiContents normalizes alternating turns and avoids duplicating current user message', () => {
@@ -115,12 +120,16 @@ test('extractJarvisReplyText excludes thought parts and stray leading punctuatio
   assert.equal(cleaned, 'terminal ochildi.');
 });
 
-test('buildJarvisSystemInstruction credits shoh_tech and establishes J.A.R.V.I.S. persona', () => {
+test('buildJarvisSystemInstruction credits shoh_tech and includes psychological analyst, adaptation, self-training, and RAG rules', () => {
   const prompt = buildJarvisSystemInstruction('Debian GNU/Linux 12 X11 desktop (1280x720)');
   assert.ok(prompt.includes('shoh_tech'));
   assert.ok(prompt.includes('Toni Stark EMAS'));
   assert.ok(prompt.includes('Janob'));
   assert.ok(prompt.includes('1280x720'));
+  assert.ok(prompt.includes('Psixologik tahlilchi'));
+  assert.ok(prompt.includes('Dinamik Moslashuv'));
+  assert.ok(prompt.includes('self_train'));
+  assert.ok(prompt.includes('knowledge_search'));
 });
 
 test('normalizeAudioMimeType strips codecs parameters cleanly', () => {
@@ -129,9 +138,11 @@ test('normalizeAudioMimeType strips codecs parameters cleanly', () => {
   assert.equal(normalizeAudioMimeType(''), 'audio/webm');
 });
 
-test('isLikelyActionRequest and looksLikeCompletedClaim accurately detect commands and false claims', () => {
+test('isLikelyActionRequest and looksLikeCompletedClaim accurately detect commands, self-training, and false claims', () => {
   assert.equal(isLikelyActionRequest('Terminalni och va ls yoz'), true);
   assert.equal(isLikelyActionRequest('Kompyuter qulfini och'), true);
+  assert.equal(isLikelyActionRequest("O'zingni o'qit: PostgreSQL sharding haqida"), true);
+  assert.equal(isLikelyActionRequest('Bilimingni oshir: Kubernetes'), true);
   assert.equal(isLikelyActionRequest('Salom'), false);
   assert.equal(isLikelyActionRequest('Seni kim yaratgan?'), false);
 

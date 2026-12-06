@@ -1,4 +1,53 @@
-export type JarvisAssistantMode = 'chat' | 'task';
+export type JarvisAssistantMode = 'chat' | 'task' | 'memory';
+
+export interface JarvisKnowledgeSource {
+  title: string;
+  url: string;
+}
+
+export interface JarvisKnowledgeEntry {
+  id: string;
+  slug: string;
+  topic: string;
+  filename: string;
+  summary: string;
+  tags: string[];
+  sources: JarvisKnowledgeSource[];
+  dialecticNotes: string;
+  contentMarkdown: string;
+  trainedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface JarvisPsychProfile {
+  ownerEmail: string;
+  interactionCount: number;
+  communicationStyle: 'concise' | 'balanced' | 'detailed';
+  technicalDepth: 'beginner' | 'intermediate' | 'advanced';
+  humorReceptivity: 'low' | 'moderate' | 'high';
+  detectedMood: 'calm' | 'focused' | 'curious' | 'hesitant' | 'frustrated' | 'tired' | 'excited';
+  fatigueLevel: 'low' | 'moderate' | 'high';
+  workRhythm: string;
+  interests: string[];
+  hesitationSignals: number;
+  hiddenIntentHypotheses: string[];
+  proactivePredictions: string[];
+  adaptationNotes: string[];
+  updatedAt: string;
+}
+
+export interface JarvisMemorySnapshot {
+  entries: JarvisKnowledgeEntry[];
+  totalCount: number;
+  profile: JarvisPsychProfile;
+}
+
+export interface JarvisSelfTrainStageEvent {
+  stage: 1 | 2 | 3 | 4;
+  title: string;
+  detail: string;
+}
 
 export type TaskPhase =
   | 'idle'
@@ -85,3 +134,4 @@ export type JarvisTaskStreamEvent =
     }
   | { type: 'completed'; summary: string; task: JarvisTaskSessionState }
   | { type: 'error'; status: number; error: string };
+

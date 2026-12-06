@@ -1,0 +1,20 @@
+{
+  "ownerEmail": "operator@local",
+  "interactionCount": 5,
+  "communicationStyle": "concise",
+  "technicalDepth": "advanced",
+  "humorReceptivity": "moderate",
+  "detectedMood": "focused",
+  "fatigueLevel": "low",
+  "workRhythm": "Kunduzgi intensiv ish ritmi",
+  "interests": [
+    "Media & Video texnologiyalar",
+    "Avtonom AI & RAG",
+    "SaaS/PaaS arxitektura"
+  ],
+  "hesitationSignals": 0,
+  "hiddenIntentHypotheses": [],
+  "proactivePredictions": [],
+  "adaptationNotes": [],
+  "updatedAt": "2026-12-06T11:07:59.140Z"
+}

@@ -26,6 +26,17 @@ test('buildCSharpPcAgentSource produces C# 5 compatible service+session agent wi
   assert.ok(cs.includes('window_control'));
   assert.ok(cs.includes('desktop_drag'));
   assert.ok(cs.includes('STARTF_USESHOWWINDOW'));
+  assert.ok(cs.includes('MOUSEEVENTF_HWHEEL'));
+  assert.ok(cs.includes('_forceFramePush'));
+  assert.ok(cs.includes('openWindows'));
+  assert.ok(cs.includes('ApartmentState.STA'));
+  assert.ok(cs.includes('System.Windows.Forms.Clipboard'));
+  assert.ok(cs.includes('PasteText'));
+  assert.ok(cs.includes('clipboard_get'));
+  assert.ok(cs.includes('clipboard_set'));
+  assert.ok(cs.includes('FindMatchingWindow'));
+  assert.ok(cs.includes('WaitAndFocusWindow'));
+  assert.ok(cs.includes('Focused existing window'));
   assert.ok(cs.includes('while (true)'));
   // Every NativeWin32.<member> reference must be declared inside NativeWin32
   const nativeStart = cs.indexOf('internal static class NativeWin32');
@@ -58,6 +69,12 @@ test('buildPythonPcAgent includes Win+L lock, keepalive, DPI awareness, Unicode 
   assert.ok(py.includes('SetThreadExecutionState'));
   assert.ok(py.includes('SetProcessDpiAwareness'));
   assert.ok(py.includes('_win32_unicode_type'));
+  assert.ok(py.includes('_FORCE_FRAME'));
+  assert.ok(py.includes('openWindows'));
+  assert.ok(py.includes('clipboard_get'));
+  assert.ok(py.includes('clipboard_set'));
+  assert.ok(py.includes('_focus_matching_window'));
+  assert.ok(py.includes('Focused existing window'));
   assert.ok(py.includes('window_list'));
   assert.ok(py.includes('window_control'));
   assert.ok(py.includes('desktop_drag'));

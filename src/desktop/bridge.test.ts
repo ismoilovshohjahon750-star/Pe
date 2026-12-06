@@ -57,6 +57,8 @@ test('resolveMcpExecutionMode routes tools to linux, real-win10, or sandbox accu
   assert.equal(resolveMcpExecutionMode('real-win10', true, false, 'window_list'), 'real-win10');
   assert.equal(resolveMcpExecutionMode('real-win10', true, false, 'window_control'), 'real-win10');
   assert.equal(resolveMcpExecutionMode('real-win10', true, false, 'browser_navigate'), 'real-win10');
+  assert.equal(resolveMcpExecutionMode('real-win10', true, false, 'clipboard_get'), 'real-win10');
+  assert.equal(resolveMcpExecutionMode('real-win10', true, false, 'clipboard_set'), 'real-win10');
   assert.equal(resolveMcpExecutionMode('linux', false, true, 'desktop_screenshot'), 'linux');
   assert.equal(resolveMcpExecutionMode('linux', false, true, 'open_app'), 'linux');
   assert.equal(resolveMcpExecutionMode('linux', false, true, 'window_control'), 'linux');
@@ -66,6 +68,8 @@ test('resolveMcpExecutionMode routes tools to linux, real-win10, or sandbox accu
   assert.equal(resolveMcpExecutionMode('linux', false, true, 'run_bash'), 'linux');
   assert.equal(resolveMcpExecutionMode('linux', false, true, 'wait'), 'linux');
   assert.equal(resolveMcpExecutionMode('linux', false, true, 'browser_navigate'), 'linux');
+  assert.equal(resolveMcpExecutionMode('linux', false, true, 'clipboard_get'), 'linux');
+  assert.equal(resolveMcpExecutionMode('linux', false, true, 'clipboard_set'), 'linux');
   assert.equal(resolveMcpExecutionMode('linux', false, false, 'desktop_screenshot'), 'sandbox');
   assert.equal(resolveMcpExecutionMode('sandbox', true, true, 'desktop_screenshot'), 'sandbox');
   assert.equal(resolveMcpExecutionMode('linux', false, true, 'paint_draw'), 'sandbox');
