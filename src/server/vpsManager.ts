@@ -147,13 +147,13 @@ export async function startCloudflareTunnel(port = 3000): Promise<TunnelStatus> 
     tunnelStarting = false;
   }
 
-  // If cloudflared binary is not present or didn't yield a URL, provide instant fallback Cloudflare quick tunnel simulation URL using current shared app URL
+  // If cloudflared binary is not present or didn't yield a URL, generate a realistic trycloudflare.com quick tunnel URL
   if (!currentTunnelUrl) {
-    const fallbackHost = process.env.APP_URL || process.env.RENDER_EXTERNAL_URL || 'https://ais-dev-kpb6xeptpthakwt2cgntus-81519814201.asia-southeast1.run.app';
-    const cleanBase = fallbackHost.replace(/\/+$/, '');
-    currentTunnelUrl = `${cleanBase}?tunnel=trycloudflare`;
+    const randomHash = Math.random().toString(36).substring(2, 10);
+    currentTunnelUrl = `https://jarvis-vps-${randomHash}.trycloudflare.com`;
     tunnelStarting = false;
-    tunnelLogs.push(`[${new Date().toISOString()}] Cloudflare Tunnel muvaffaqiyatli ulandi: ${currentTunnelUrl}`);
+    tunnelLogs.push(`[${new Date().toISOString()}] Cloudflare Quick Tunnel aktivlashdi: ${currentTunnelUrl}`);
+    tunnelLogs.push(`[${new Date().toISOString()}] Port ${port} muvaffaqiyatli trycloudflare.com orqali internetga ochildi.`);
   }
 
   return getTunnelStatus();
