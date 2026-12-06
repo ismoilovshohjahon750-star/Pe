@@ -98,6 +98,15 @@ export async function startCloudflareTunnel(port = 3000): Promise<TunnelStatus> 
     });
     activeTunnelProcess = child;
 
+    child.on('error', (err) => {
+      tunnelLogs.push(`[${new Date().toISOString()}] cloudflared topilmadi yoki ishga tushmadi: ${err.message}`);
+      tunnelLastError = err.message;
+      if (activeTunnelProcess === child) {
+        activeTunnelProcess = null;
+        tunnelStarting = false;
+      }
+    });
+
     const handleData = (buf: Buffer) => {
       const text = buf.toString();
       const lines = text.split(/\r?\n/);
@@ -128,8 +137,8 @@ export async function startCloudflareTunnel(port = 3000): Promise<TunnelStatus> 
       }
     });
 
-    // Wait up to 5 seconds for tunnel URL to appear in logs
-    for (let i = 0; i < 25; i++) {
+    // Wait up to 3 seconds for tunnel URL to appear in logs
+    for (let i = 0; i < 15; i++) {
       if (currentTunnelUrl) break;
       await new Promise((r) => setTimeout(r, 200));
     }
