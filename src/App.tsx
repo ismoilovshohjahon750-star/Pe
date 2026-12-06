@@ -384,13 +384,13 @@ export default function App() {
           syncRealAgentFrame();
         }
         connect();
-      } else if (Date.now() - lastWsFrameAtRef.current > 8000) {
+      } else if (Date.now() - lastWsFrameAtRef.current > 15000) {
         syncLinuxFrame();
         if (executionTargetRef.current === 'real-win10') {
           syncRealAgentFrame();
         }
       }
-    }, 2500);
+    }, 6000);
 
     return () => {
       active = false;
@@ -699,10 +699,10 @@ export default function App() {
             if (ev.type === 'tool_start') {
               if (!jarvisSyncTimerRef.current) {
                 jarvisSyncTimerRef.current = setInterval(() => {
-                  if (Date.now() - lastWsFrameAtRef.current > 550) {
+                  if (Date.now() - lastWsFrameAtRef.current > 1200) {
                     syncLinuxFrame();
                   }
-                }, 650);
+                }, 1200);
               }
             } else if (ev.type === 'tool_done') {
               if (Date.now() - lastWsFrameAtRef.current > 150) {
