@@ -16,7 +16,6 @@ import {
   Server,
   Square,
   Terminal,
-  Trash2,
   Zap,
 } from 'lucide-react';
 import { authFetch } from '../utils/siteAuthClient.ts';
@@ -72,16 +71,15 @@ export function VpsCockpit() {
   const [fileSaving, setFileSaving] = useState(false);
 
   const fetchVpsData = useCallback(async () => {
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+      return;
+    }
     try {
-      const [stRes, tunRes] = await Promise.all([
-        authFetch('/api/vps/stats'),
-        authFetch('/api/vps/tunnel'),
-      ]);
-      if (stRes.ok) {
-        setStats(await stRes.json());
-      }
-      if (tunRes.ok) {
-        setTunnel(await tunRes.json());
+      const res = await authFetch('/api/vps/overview');
+      if (res.ok) {
+        const data = (await res.json()) as { stats?: VpsStats; tunnel?: TunnelStatus };
+        if (data.stats) setStats(data.stats);
+        if (data.tunnel) setTunnel(data.tunnel);
       }
     } catch {
       // ignore
@@ -90,9 +88,19 @@ export function VpsCockpit() {
 
   useEffect(() => {
     void fetchVpsData();
-    const timer = setInterval(fetchVpsData, 5000);
-    return () => clearInterval(timer);
-  }, [fetchVpsData]);
+    const intervalMs = activeTab === 'overview' || activeTab === 'tunnel' ? 5000 : 15000;
+    const timer = setInterval(fetchVpsData, intervalMs);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchVpsData();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [activeTab, fetchVpsData]);
 
   const toggleTunnel = async () => {
     if (tunneling) return;
@@ -128,7 +136,7 @@ export function VpsCockpit() {
     setCmdRunning(true);
 
     const cmdId = `c-${Date.now()}`;
-    setTerminalLogs((prev) => [...prev, { id: cmdId, type: 'cmd', text: `# ${clean}` }]);
+    setTerminalLogs((prev) => [...prev.slice(-198), { id: cmdId, type: 'cmd', text: `# ${clean}` }]);
 
     try {
       const res = await authFetch('/mcp', {
@@ -145,9 +153,9 @@ export function VpsCockpit() {
         result?: { content?: Array<{ type: string; text?: string }> };
       };
       const textOut = data?.result?.content?.[0]?.text || 'Executed successfully.';
-      setTerminalLogs((prev) => [...prev, { id: `res-${Date.now()}`, type: 'out', text: textOut }]);
+      setTerminalLogs((prev) => [...prev.slice(-199), { id: `res-${Date.now()}`, type: 'out', text: textOut }]);
     } catch (err) {
-      setTerminalLogs((prev) => [...prev, { id: `err-${Date.now()}`, type: 'err', text: (err as Error).message }]);
+      setTerminalLogs((prev) => [...prev.slice(-199), { id: `err-${Date.now()}`, type: 'err', text: (err as Error).message }]);
     } finally {
       setCmdRunning(false);
       setTimeout(() => {

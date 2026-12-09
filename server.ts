@@ -942,6 +942,17 @@ async function startServer() {
     }
   });
 
+  app.get('/api/vps/overview', (_req, res) => {
+    try {
+      res.json({
+        stats: getVpsSystemStats(),
+        tunnel: getTunnelStatus(),
+      });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
   app.get('/api/vps/tunnel', (_req, res) => {
     try {
       res.json(getTunnelStatus());
@@ -1097,7 +1108,16 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        maxAge: '1d',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      }),
+    );
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
@@ -1226,8 +1246,12 @@ async function startServer() {
 
   const speakerClients = new Set<WebSocket>();
   const micClients = new Set<WebSocket>();
+  const linuxStreamClients = new Set<WebSocket>();
   const syncAudioCounts = () => {
     realLinuxDesktop.setAudioSubscriptionCounts(speakerClients.size, micClients.size);
+  };
+  const syncLinuxStreamCount = () => {
+    realLinuxDesktop.setViewerCount(linuxStreamClients.size);
   };
 
   realLinuxDesktop.onAudio((chunk) => {
@@ -1258,18 +1282,11 @@ async function startServer() {
     wsAlive.set(ws, true);
     ws.on('pong', () => wsAlive.set(ws, true));
     desktopStore.setViewerCount(wss.clients.size);
-    realLinuxDesktop.setViewerCount(wss.clients.size);
     ws.send(JSON.stringify({ type: 'state', state: desktopStore.getState() }));
     ws.send(
       JSON.stringify({
         type: 'real_agent_status',
         status: realWin10Bridge.getStatus(),
-      }),
-    );
-    ws.send(
-      JSON.stringify({
-        type: 'linux_status',
-        status: realLinuxDesktop.getStatus(),
       }),
     );
     ws.send(
@@ -1281,10 +1298,6 @@ async function startServer() {
     const lastFrame = realWin10Bridge.getLatestFrame();
     if (lastFrame) {
       ws.send(JSON.stringify({ type: 'real_agent_frame', frame: lastFrame }));
-    }
-    const lastLinuxFrame = realLinuxDesktop.getLatestFrame();
-    if (lastLinuxFrame) {
-      ws.send(JSON.stringify({ type: 'linux_frame', frame: lastLinuxFrame }));
     }
 
     ws.on('message', (raw) => {
@@ -1449,6 +1462,24 @@ async function startServer() {
                 msg.payload as { filePath?: string; url?: string } | undefined,
               );
               break;
+            case 'user:linux_stream_subscribe':
+              if (msg.enabled) {
+                linuxStreamClients.add(ws);
+                ws.send(
+                  JSON.stringify({
+                    type: 'linux_status',
+                    status: realLinuxDesktop.getStatus(),
+                  }),
+                );
+                const latestLinuxFrame = realLinuxDesktop.getLatestFrame();
+                if (latestLinuxFrame) {
+                  ws.send(JSON.stringify({ type: 'linux_frame', frame: latestLinuxFrame }));
+                }
+              } else {
+                linuxStreamClients.delete(ws);
+              }
+              syncLinuxStreamCount();
+              break;
             case 'user:linux_audio_subscribe':
               if (msg.enabled) {
                 speakerClients.add(ws);
@@ -1484,30 +1515,19 @@ async function startServer() {
     ws.on('close', () => {
       speakerClients.delete(ws);
       micClients.delete(ws);
+      linuxStreamClients.delete(ws);
       syncAudioCounts();
+      syncLinuxStreamCount();
       desktopStore.setViewerCount(wss.clients.size);
-      realLinuxDesktop.setViewerCount(wss.clients.size);
     });
   });
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`ClaudeWin 10 Pro server + MCP running on http://0.0.0.0:${PORT}`);
-    // Boot real Debian 12 X11 desktop immediately in background so HTTP server listens right away
-    void realLinuxDesktop.ensureStarted().then((st) => {
-      if (st.running) {
-        if (!realWin10Bridge.getStatus().connected) {
-          realWin10Bridge.setExecutionTarget('linux');
-        }
-        desktopStore.logActivity(
-          'system',
-          'linux_x11_boot',
-          `${st.osName} (${st.display})`,
-          `${st.screenWidth}x${st.screenHeight} Xvfb + Openbox + Chromium ishga tushdi`,
-          'ok',
-          12,
-        );
-      }
-    });
+    // Linux X11 desktop starts lazily on-demand when an X11/GUI tool is invoked, keeping VPS startup fast and memory usage minimal.
+    if (!realWin10Bridge.getStatus().connected) {
+      realWin10Bridge.setExecutionTarget('linux');
+    }
   });
 }
 

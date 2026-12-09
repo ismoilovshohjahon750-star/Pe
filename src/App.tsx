@@ -1,14 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { Cpu, LogOut, Plug, Settings, User } from 'lucide-react';
 import { LIQUID_PILL_BTN } from './components/liquidGlass.ts';
-import { JarvisModal } from './components/JarvisModal.tsx';
-import { McpConnectModal } from './components/McpConnectModal.tsx';
-import { PcConnectModal } from './components/PcConnectModal.tsx';
-import { SettingsModal } from './components/SettingsModal.tsx';
 import { SiteAuthGate, type AuthSuccessPayload } from './components/SiteAuthGate.tsx';
-import { RealLinuxView } from './components/RealLinuxView.tsx';
-import { RealWin10View } from './components/RealWin10View.tsx';
 import { VpsCockpit } from './components/VpsCockpit.tsx';
 import type {
   AuthenticatedOperator,
@@ -16,14 +10,28 @@ import type {
   WorkspaceNoteItem,
 } from './desktop/authTypes.ts';
 import {
-  createInitialLinuxStatus,
   createInitialRealAgentStatus,
   pickNewerFrame,
   type ExecutionTarget,
-  type LinuxDesktopStatus,
   type RealAgentFrame,
   type RealAgentStatus,
 } from './desktop/bridge.ts';
+
+const JarvisModal = lazy(() =>
+  import('./components/JarvisModal.tsx').then((m) => ({ default: m.JarvisModal })),
+);
+const McpConnectModal = lazy(() =>
+  import('./components/McpConnectModal.tsx').then((m) => ({ default: m.McpConnectModal })),
+);
+const PcConnectModal = lazy(() =>
+  import('./components/PcConnectModal.tsx').then((m) => ({ default: m.PcConnectModal })),
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal.tsx').then((m) => ({ default: m.SettingsModal })),
+);
+const RealWin10View = lazy(() =>
+  import('./components/RealWin10View.tsx').then((m) => ({ default: m.RealWin10View })),
+);
 import {
   auth,
   deleteUserNoteFromFirestore,
@@ -68,10 +76,6 @@ export default function App() {
   const [firebaseSyncActive, setFirebaseSyncActive] = useState(false);
   const [pendingPrompt, setPendingPrompt] = useState<{ id: number; text: string } | null>(null);
 
-  const [linuxStatus, setLinuxStatus] = useState<LinuxDesktopStatus>(() =>
-    createInitialLinuxStatus(),
-  );
-  const [linuxFrame, setLinuxFrame] = useState<RealAgentFrame | null>(null);
   const [realAgentStatus, setRealAgentStatus] = useState<RealAgentStatus>(() =>
     createInitialRealAgentStatus(),
   );
@@ -81,14 +85,11 @@ export default function App() {
   const [pcModalOpen, setPcModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [jarvisOpen, setJarvisOpen] = useState(false);
+  const [jarvisMounted, setJarvisMounted] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const lastWsFrameAtRef = useRef<number>(0);
   const executionTargetRef = useRef<ExecutionTarget>('linux');
-  const jarvisSyncTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const linuxAudioHandlerRef = useRef<((chunk: { sampleRate: number; channels: number; data: string }) => void) | null>(null);
-  const linuxSpeakerEnabledRef = useRef<boolean>(true);
-  const linuxMicEnabledRef = useRef<boolean>(false);
   executionTargetRef.current = executionTarget;
 
   const resetClientSession = useCallback(() => {
@@ -126,6 +127,7 @@ export default function App() {
     setUserNotes(payload.profile?.notes || []);
     setExecutionTarget(nextSettings.preferredTarget || 'linux');
     if (nextSettings.autoOpenJarvis) {
+      setJarvisMounted(true);
       setJarvisOpen(true);
     }
     void authFetch('/api/real-win10/target', {
@@ -204,6 +206,7 @@ export default function App() {
         setUserSettings(synced);
         setExecutionTarget(synced.preferredTarget);
         if (synced.autoOpenJarvis) {
+          setJarvisMounted(true);
           setJarvisOpen(true);
         }
         void authFetch('/api/user/profile', {
@@ -232,20 +235,6 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [operator?.email, operator?.firebaseUid]);
-
-  const syncLinuxFrame = useCallback(() => {
-    if (!getSiteAuthToken()) return;
-    authFetch('/api/linux/frame', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { status?: LinuxDesktopStatus; frame?: RealAgentFrame | null } | null) => {
-        if (!data) return;
-        if (data.status) setLinuxStatus(data.status);
-        if (data.frame) {
-          setLinuxFrame((prev) => pickNewerFrame(prev, data.frame ?? null));
-        }
-      })
-      .catch(() => {});
-  }, []);
 
   const syncRealAgentFrame = useCallback(() => {
     if (!getSiteAuthToken()) return;
@@ -277,17 +266,6 @@ export default function App() {
     let active = true;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
-    authFetch('/api/linux/status', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { status?: LinuxDesktopStatus; frame?: RealAgentFrame | null } | null) => {
-        if (!active || !data) return;
-        if (data.status) setLinuxStatus(data.status);
-        if (data.frame) {
-          setLinuxFrame((prev) => pickNewerFrame(prev, data.frame ?? null));
-        }
-      })
-      .catch(() => {});
-
     authFetch('/api/real-win10/status', { cache: 'no-store' })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { target?: ExecutionTarget; agent?: RealAgentStatus } | null) => {
@@ -317,30 +295,13 @@ export default function App() {
         socket.onopen = () => {
           if (!active) return;
           lastWsFrameAtRef.current = Date.now();
-          if (linuxSpeakerEnabledRef.current) {
-            socket.send(JSON.stringify({ type: 'user:linux_audio_subscribe', enabled: true }));
-          }
-          if (linuxMicEnabledRef.current) {
-            socket.send(JSON.stringify({ type: 'user:linux_mic_state', enabled: true }));
-          }
         };
 
         socket.onmessage = (event) => {
           if (!active) return;
           try {
             const msg = JSON.parse(event.data) as Record<string, unknown>;
-            if (msg.type === 'linux_frame' || msg.type === 'linux:frame') {
-              if (msg.frame) {
-                setLinuxFrame((prev) => pickNewerFrame(prev, msg.frame as RealAgentFrame));
-                lastWsFrameAtRef.current = Date.now();
-              }
-            } else if (msg.type === 'linux_audio' && typeof msg.data === 'string') {
-              linuxAudioHandlerRef.current?.({
-                sampleRate: Number(msg.sampleRate || 24000),
-                channels: Number(msg.channels || 1),
-                data: msg.data,
-              });
-            } else if (msg.type === 'real_agent_frame' || msg.type === 'real:frame') {
+            if (msg.type === 'real_agent_frame' || msg.type === 'real:frame') {
               if (msg.frame) {
                 setRealAgentFrame((prev) => pickNewerFrame(prev, msg.frame as RealAgentFrame));
                 lastWsFrameAtRef.current = Date.now();
@@ -348,10 +309,6 @@ export default function App() {
             } else if (msg.type === 'real_agent_status' || msg.type === 'real:status') {
               if (msg.status) {
                 setRealAgentStatus(msg.status as RealAgentStatus);
-              }
-            } else if (msg.type === 'linux_status' || msg.type === 'linux:status') {
-              if (msg.status) {
-                setLinuxStatus(msg.status as LinuxDesktopStatus);
               }
             } else if (msg.type === 'execution_target' && typeof msg.target === 'string') {
               setExecutionTarget(msg.target as ExecutionTarget);
@@ -380,27 +337,25 @@ export default function App() {
     const wsWatchdog = setInterval(() => {
       if (!active || document.visibilityState !== 'visible') return;
       if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-        syncLinuxFrame();
         if (executionTargetRef.current === 'real-win10') {
           syncRealAgentFrame();
         }
         connect();
-      } else if (Date.now() - lastWsFrameAtRef.current > 15000) {
-        syncLinuxFrame();
-        if (executionTargetRef.current === 'real-win10') {
-          syncRealAgentFrame();
-        }
+      } else if (
+        executionTargetRef.current === 'real-win10' &&
+        Date.now() - lastWsFrameAtRef.current > 15000
+      ) {
+        syncRealAgentFrame();
       }
-    }, 6000);
+    }, 8000);
 
     return () => {
       active = false;
       clearInterval(wsWatchdog);
       if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (jarvisSyncTimerRef.current) clearInterval(jarvisSyncTimerRef.current);
       wsRef.current?.close();
     };
-  }, [operator, syncLinuxFrame, syncRealAgentFrame]);
+  }, [operator, syncRealAgentFrame]);
 
   const sendWs = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
@@ -598,7 +553,10 @@ export default function App() {
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={() => setJarvisOpen((prev) => !prev)}
+              onClick={() => {
+                setJarvisMounted(true);
+                setJarvisOpen((prev) => !prev);
+              }}
               className={LIQUID_PILL_BTN}
             >
               <Cpu className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
@@ -635,98 +593,101 @@ export default function App() {
 
       <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
         {showingRealPc ? (
-          <RealWin10View
-            status={realAgentStatus}
-            frame={realAgentFrame}
-            allowRotate={!jarvisOpen}
-            onClickAt={(x, y, button) =>
-              sendWs({ type: 'user:real_click', x, y, button })
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center text-xs text-white/60">
+                Real PC oynasi yuklanmoqda...
+              </div>
             }
-            onScrollAt={(x, y, deltaY) =>
-              sendWs({ type: 'user:real_scroll', x, y, deltaY })
-            }
-            onTypeText={(text, enter) =>
-              sendWs({ type: 'user:real_type', text, enter })
-            }
-            onPressKey={(key) =>
-              sendWs({ type: 'user:real_key', key })
-            }
-            onUnlockPc={(payload) => unlockRealPc(payload)}
-            onOpenPcModal={() => setPcModalOpen(true)}
-          />
+          >
+            <RealWin10View
+              status={realAgentStatus}
+              frame={realAgentFrame}
+              allowRotate={!jarvisOpen}
+              onClickAt={(x, y, button) =>
+                sendWs({ type: 'user:real_click', x, y, button })
+              }
+              onScrollAt={(x, y, deltaY) =>
+                sendWs({ type: 'user:real_scroll', x, y, deltaY })
+              }
+              onTypeText={(text, enter) =>
+                sendWs({ type: 'user:real_type', text, enter })
+              }
+              onPressKey={(key) =>
+                sendWs({ type: 'user:real_key', key })
+              }
+              onUnlockPc={(payload) => unlockRealPc(payload)}
+              onOpenPcModal={() => setPcModalOpen(true)}
+            />
+          </Suspense>
         ) : (
           <VpsCockpit />
         )}
 
-        <JarvisModal
-          open={jarvisOpen}
-          onClose={() => setJarvisOpen(false)}
-          userGreeting={effectiveSettings.assistantGreeting}
-          quickPrompts={effectiveSettings.quickPrompts}
-          pendingPrompt={pendingPrompt}
-          onToolActivity={(ev) => {
-            if (showingRealPc) return;
-            if (ev.type === 'tool_start') {
-              if (!jarvisSyncTimerRef.current) {
-                jarvisSyncTimerRef.current = setInterval(() => {
-                  if (Date.now() - lastWsFrameAtRef.current > 1200) {
-                    syncLinuxFrame();
-                  }
-                }, 1200);
-              }
-            } else if (ev.type === 'tool_done') {
-              if (Date.now() - lastWsFrameAtRef.current > 150) {
-                syncLinuxFrame();
-              }
-            } else if (ev.type === 'done') {
-              if (jarvisSyncTimerRef.current) {
-                clearInterval(jarvisSyncTimerRef.current);
-                jarvisSyncTimerRef.current = null;
-              }
-              syncLinuxFrame();
-            }
-          }}
-        />
+        {(jarvisMounted || jarvisOpen) && (
+          <Suspense fallback={null}>
+            <JarvisModal
+              open={jarvisOpen}
+              onClose={() => setJarvisOpen(false)}
+              userGreeting={effectiveSettings.assistantGreeting}
+              quickPrompts={effectiveSettings.quickPrompts}
+              pendingPrompt={pendingPrompt}
+            />
+          </Suspense>
+        )}
       </main>
 
-      <PcConnectModal
-        open={pcModalOpen}
-        status={realAgentStatus}
-        executionTarget={executionTarget}
-        onSwitchTarget={(t) => void switchTarget(t)}
-        onDisconnectPc={disconnectRealPc}
-        onClose={() => setPcModalOpen(false)}
-      />
+      {pcModalOpen && (
+        <Suspense fallback={null}>
+          <PcConnectModal
+            open={pcModalOpen}
+            status={realAgentStatus}
+            executionTarget={executionTarget}
+            onSwitchTarget={(t) => void switchTarget(t)}
+            onDisconnectPc={disconnectRealPc}
+            onClose={() => setPcModalOpen(false)}
+          />
+        </Suspense>
+      )}
 
-      <McpConnectModal
-        open={mcpModalOpen}
-        onClose={() => setMcpModalOpen(false)}
-      />
+      {mcpModalOpen && (
+        <Suspense fallback={null}>
+          <McpConnectModal
+            open={mcpModalOpen}
+            onClose={() => setMcpModalOpen(false)}
+          />
+        </Suspense>
+      )}
 
-      <SettingsModal
-        open={settingsModalOpen}
-        executionTarget={executionTarget}
-        realAgentStatus={realAgentStatus}
-        operator={operator}
-        userSettings={effectiveSettings}
-        userNotes={userNotes}
-        firebaseSyncActive={firebaseSyncActive}
-        onSavePersonalization={handleSavePersonalization}
-        onSaveNote={handleSaveNote}
-        onDeleteNote={handleDeleteNote}
-        onRunQuickPrompt={(text) => {
-          setPendingPrompt({ id: Date.now(), text });
-          setJarvisOpen(true);
-        }}
-        onSwitchTarget={(t) => void switchTarget(t)}
-        onDisconnectPc={disconnectRealPc}
-        onOpenPcModal={() => {
-          setSettingsModalOpen(false);
-          setPcModalOpen(true);
-        }}
-        onLogout={handleLogout}
-        onClose={() => setSettingsModalOpen(false)}
-      />
+      {settingsModalOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            open={settingsModalOpen}
+            executionTarget={executionTarget}
+            realAgentStatus={realAgentStatus}
+            operator={operator}
+            userSettings={effectiveSettings}
+            userNotes={userNotes}
+            firebaseSyncActive={firebaseSyncActive}
+            onSavePersonalization={handleSavePersonalization}
+            onSaveNote={handleSaveNote}
+            onDeleteNote={handleDeleteNote}
+            onRunQuickPrompt={(text) => {
+              setPendingPrompt({ id: Date.now(), text });
+              setJarvisMounted(true);
+              setJarvisOpen(true);
+            }}
+            onSwitchTarget={(t) => void switchTarget(t)}
+            onDisconnectPc={disconnectRealPc}
+            onOpenPcModal={() => {
+              setSettingsModalOpen(false);
+              setPcModalOpen(true);
+            }}
+            onLogout={handleLogout}
+            onClose={() => setSettingsModalOpen(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
