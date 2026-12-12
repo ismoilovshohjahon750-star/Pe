@@ -36,6 +36,8 @@ import {
   auth,
   deleteUserNoteFromFirestore,
   isAllowedOperatorEmail,
+  isFirestoreQuotaError,
+  isFirestoreSyncDegraded,
   savePreferencesToFirestore,
   saveUserNoteToFirestore,
   signOutFirebase,
@@ -202,6 +204,10 @@ export default function App() {
     void syncProfileAndPrefsFromFirestore(uid, operator.email, fallback)
       .then((synced) => {
         if (!active) return;
+        if (isFirestoreSyncDegraded()) {
+          setFirebaseSyncActive(false);
+          return;
+        }
         setFirebaseSyncActive(true);
         setUserSettings(synced);
         setExecutionTarget(synced.preferredTarget);
@@ -216,6 +222,10 @@ export default function App() {
         }).catch(() => {});
       })
       .catch((err) => {
+        if (isFirestoreQuotaError(err)) {
+          if (active) setFirebaseSyncActive(false);
+          return;
+        }
         console.error('Firestore profile sync failed:', err);
       });
 
@@ -225,6 +235,10 @@ export default function App() {
         if (active) setUserNotes(notes);
       },
       (err) => {
+        if (isFirestoreQuotaError(err)) {
+          if (active) setFirebaseSyncActive(false);
+          return;
+        }
         console.error('Firestore notes listener error:', err);
       },
     );
@@ -461,8 +475,10 @@ export default function App() {
     if (next.preferredTarget !== executionTarget) {
       void switchTarget(next.preferredTarget);
     }
-    if (operator?.firebaseUid && auth.currentUser?.uid === operator.firebaseUid) {
-      await savePreferencesToFirestore(operator.firebaseUid, operator.email, data.settings);
+    if (operator?.firebaseUid && auth.currentUser?.uid === operator.firebaseUid && !isFirestoreSyncDegraded()) {
+      await savePreferencesToFirestore(operator.firebaseUid, operator.email, data.settings).catch((err) => {
+        if (!isFirestoreQuotaError(err)) throw err;
+      });
     }
   };
 
@@ -472,8 +488,10 @@ export default function App() {
     category: 'task' | 'command' | 'note';
     pinned: boolean;
   }) => {
-    if (operator?.firebaseUid && auth.currentUser?.uid === operator.firebaseUid) {
-      await saveUserNoteToFirestore(operator.firebaseUid, note);
+    if (operator?.firebaseUid && auth.currentUser?.uid === operator.firebaseUid && !isFirestoreSyncDegraded()) {
+      await saveUserNoteToFirestore(operator.firebaseUid, note).catch((err) => {
+        if (!isFirestoreQuotaError(err)) throw err;
+      });
     }
     const res = await authFetch('/api/user/notes', {
       method: 'POST',
@@ -487,14 +505,16 @@ export default function App() {
     if (!res.ok) {
       throw new Error(data.error || 'Shablon saqlanmadi.');
     }
-    if (data.notes && !firebaseSyncActive) {
+    if (data.notes && (!firebaseSyncActive || isFirestoreSyncDegraded())) {
       setUserNotes(data.notes);
     }
   };
 
   const handleDeleteNote = async (noteId: string) => {
-    if (operator?.firebaseUid && auth.currentUser?.uid === operator.firebaseUid) {
-      await deleteUserNoteFromFirestore(operator.firebaseUid, noteId);
+    if (operator?.firebaseUid && auth.currentUser?.uid === operator.firebaseUid && !isFirestoreSyncDegraded()) {
+      await deleteUserNoteFromFirestore(operator.firebaseUid, noteId).catch((err) => {
+        if (!isFirestoreQuotaError(err)) throw err;
+      });
     }
     const res = await authFetch(`/api/user/notes/${encodeURIComponent(noteId)}`, {
       method: 'DELETE',
@@ -502,7 +522,7 @@ export default function App() {
     const data = (await res.json().catch(() => ({}))) as {
       notes?: WorkspaceNoteItem[];
     };
-    if (data.notes && !firebaseSyncActive) {
+    if (data.notes && (!firebaseSyncActive || isFirestoreSyncDegraded())) {
       setUserNotes(data.notes);
     }
   };

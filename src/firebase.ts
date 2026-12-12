@@ -13,6 +13,7 @@ import {
   getDoc,
   getDocFromServer,
   getFirestore,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -71,11 +72,58 @@ export interface FirestoreErrorInfo {
   };
 }
 
+const QUOTA_COOLOFF_KEY = 'jarvis_firestore_quota_cooloff_until';
+const TEST_CONN_DONE_KEY = 'jarvis_firestore_conn_checked';
+const QUOTA_COOLOFF_MS = 15 * 60 * 1000;
+let memoryQuotaCooloffUntil = 0;
+
+export function isFirestoreQuotaError(error: unknown): boolean {
+  const code = String((error as { code?: unknown })?.code || '').toLowerCase();
+  const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  return (
+    code === 'resource-exhausted' ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('free daily read units') ||
+    msg.includes('resource-exhausted')
+  );
+}
+
+export function isFirestoreSyncDegraded(): boolean {
+  if (Date.now() < memoryQuotaCooloffUntil) return true;
+  try {
+    const raw = sessionStorage.getItem(QUOTA_COOLOFF_KEY);
+    if (!raw) return false;
+    const until = Number(raw);
+    if (Number.isFinite(until) && Date.now() < until) {
+      memoryQuotaCooloffUntil = until;
+      return true;
+    }
+    sessionStorage.removeItem(QUOTA_COOLOFF_KEY);
+  } catch {
+    // ignore storage access issues
+  }
+  return false;
+}
+
+function markFirestoreQuotaCooloff(): void {
+  const until = Date.now() + QUOTA_COOLOFF_MS;
+  memoryQuotaCooloffUntil = until;
+  try {
+    sessionStorage.setItem(QUOTA_COOLOFF_KEY, String(until));
+  } catch {
+    // ignore
+  }
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null,
 ): never {
+  if (isFirestoreQuotaError(error)) {
+    markFirestoreQuotaCooloff();
+  }
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -98,9 +146,20 @@ export function handleFirestoreError(
 }
 
 async function testConnection(): Promise<void> {
+  if (isFirestoreSyncDegraded()) return;
+  try {
+    if (sessionStorage.getItem(TEST_CONN_DONE_KEY) === '1') return;
+    sessionStorage.setItem(TEST_CONN_DONE_KEY, '1');
+  } catch {
+    // ignore
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      markFirestoreQuotaCooloff();
+      return;
+    }
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
     }
@@ -141,6 +200,10 @@ export async function syncProfileAndPrefsFromFirestore(
   email: string,
   fallback: UserPersonalizationSettings,
 ): Promise<UserPersonalizationSettings> {
+  if (isFirestoreSyncDegraded()) {
+    return fallback;
+  }
+
   const userPath = `users/${uid}`;
   const prefPath = `users/${uid}/preferences/main`;
   const userRef = doc(db, 'users', uid);
@@ -175,6 +238,10 @@ export async function syncProfileAndPrefsFromFirestore(
       }
     }
   } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      markFirestoreQuotaCooloff();
+      return fallback;
+    }
     handleFirestoreError(error, OperationType.WRITE, userPath);
   }
 
@@ -230,6 +297,10 @@ export async function syncProfileAndPrefsFromFirestore(
       updatedAt: timestampToIso(pData.updatedAt),
     };
   } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      markFirestoreQuotaCooloff();
+      return fallback;
+    }
     handleFirestoreError(error, OperationType.WRITE, prefPath);
   }
 }
@@ -239,6 +310,7 @@ export async function savePreferencesToFirestore(
   email: string,
   settings: UserPersonalizationSettings,
 ): Promise<void> {
+  if (isFirestoreSyncDegraded()) return;
   const userPath = `users/${uid}`;
   const prefPath = `users/${uid}/preferences/main`;
   const userRef = doc(db, 'users', uid);
@@ -265,6 +337,10 @@ export async function savePreferencesToFirestore(
       });
     }
   } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      markFirestoreQuotaCooloff();
+      return;
+    }
     handleFirestoreError(error, OperationType.UPDATE, userPath);
   }
 
@@ -298,6 +374,10 @@ export async function savePreferencesToFirestore(
       });
     }
   } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      markFirestoreQuotaCooloff();
+      return;
+    }
     handleFirestoreError(error, OperationType.UPDATE, prefPath);
   }
 }
@@ -307,8 +387,11 @@ export function subscribeToUserNotes(
   onNotes: (notes: WorkspaceNoteItem[]) => void,
   onError?: (err: Error) => void,
 ): () => void {
+  if (isFirestoreSyncDegraded()) {
+    return () => {};
+  }
   const notesPath = `users/${uid}/notes`;
-  const q = query(collection(db, 'users', uid, 'notes'), where('ownerUid', '==', uid));
+  const q = query(collection(db, 'users', uid, 'notes'), where('ownerUid', '==', uid), limit(50));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -332,6 +415,10 @@ export function subscribeToUserNotes(
       onNotes(items);
     },
     (error) => {
+      if (isFirestoreQuotaError(error)) {
+        markFirestoreQuotaCooloff();
+        return;
+      }
       try {
         handleFirestoreError(error, OperationType.LIST, notesPath);
       } catch (wrapped) {
@@ -349,6 +436,7 @@ export async function saveUserNoteToFirestore(
     note.id && /^[a-zA-Z0-9_-]{1,64}$/.test(note.id)
       ? note.id
       : `note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  if (isFirestoreSyncDegraded()) return noteId;
   const notePath = `users/${uid}/notes/${noteId}`;
   const noteRef = doc(db, 'users', uid, 'notes', noteId);
   try {
@@ -374,15 +462,24 @@ export async function saveUserNoteToFirestore(
     }
     return noteId;
   } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      markFirestoreQuotaCooloff();
+      return noteId;
+    }
     handleFirestoreError(error, OperationType.WRITE, notePath);
   }
 }
 
 export async function deleteUserNoteFromFirestore(uid: string, noteId: string): Promise<void> {
+  if (isFirestoreSyncDegraded()) return;
   const notePath = `users/${uid}/notes/${noteId}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'notes', noteId));
   } catch (error) {
+    if (isFirestoreQuotaError(error)) {
+      markFirestoreQuotaCooloff();
+      return;
+    }
     handleFirestoreError(error, OperationType.DELETE, notePath);
   }
 }
