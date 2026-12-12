@@ -4,6 +4,7 @@ import {
   buildCSharpPcAgentSource,
   buildExeBuilderBatchScript,
 } from './pcAgentExeBuilder.ts';
+import { buildKaliLinuxSetupScript } from './kaliAgentScript.ts';
 import { buildPythonPcAgent } from './pcAgentPython.ts';
 
 test('buildCSharpPcAgentSource produces C# 5 compatible service+session agent with Winlogon capture and SendInput unlock', () => {
@@ -83,4 +84,19 @@ test('buildPythonPcAgent includes Win+L lock, keepalive, DPI awareness, Unicode 
   assert.ok(py.includes('ShutdownRequested'));
   assert.ok(py.includes('"locked"'));
   assert.ok(py.includes('reconnecting in 1s'));
+  assert.ok(py.includes('_list_windows_linux'));
+  assert.ok(py.includes('qterminal'));
+});
+
+test('buildKaliLinuxSetupScript generates PEP 668 safe bash installer with X11 tools and service modes', () => {
+  const sh = buildKaliLinuxSetupScript('https://example.com/');
+  assert.ok(sh.startsWith('#!/usr/bin/env bash'));
+  assert.ok(sh.includes('https://example.com/api/real-pc-agent.py'));
+  assert.ok(sh.includes('python3 -m venv'));
+  assert.ok(sh.includes('xdotool'));
+  assert.ok(sh.includes('wmctrl'));
+  assert.ok(sh.includes('jarvis-kali-agent.service'));
+  assert.ok(sh.includes('--service'));
+  assert.ok(sh.includes('--background'));
+  assert.ok(sh.includes('--stop'));
 });

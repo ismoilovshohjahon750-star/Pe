@@ -23,6 +23,7 @@ import {
   buildCSharpPcAgentSource,
   buildExeBuilderBatchScript,
 } from './src/server/pcAgentExeBuilder.ts';
+import { buildKaliLinuxSetupScript } from './src/server/kaliAgentScript.ts';
 import { buildPythonPcAgent } from './src/server/pcAgentPython.ts';
 import { buildWindows10AgentPs1 } from './src/server/win10AgentScript.ts';
 import { sharedKeyPool } from './src/server/aiProviders.ts';
@@ -98,6 +99,7 @@ const PUBLIC_API_PATHS = new Set<string>([
   '/api/real-pc-agent.py',
   '/api/real-pc-agent.cs',
   '/api/real-pc-agent-builder.bat',
+  '/api/kali-agent.sh',
 ]);
 
 async function startServer() {
@@ -526,6 +528,20 @@ async function startServer() {
     res.setHeader('Content-Type', 'application/x-msdos-program; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="JarvisPcAgent-Setup.bat"');
     res.send(bat);
+  });
+
+  app.get('/api/kali-agent.sh', (req, res) => {
+    realWin10Bridge.allowReconnect();
+    const fwdProto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const httpProto = fwdProto === 'https' || req.protocol === 'https' ? 'https' : 'http';
+    const host = req.headers.host || `localhost:${PORT}`;
+    const sh = buildKaliLinuxSetupScript(`${httpProto}://${host}`);
+    res.setHeader('Content-Type', 'text/x-shellscript; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="jarvis-kali-agent.sh"');
+    res.send(sh);
   });
 
   app.post('/api/mcp-auth', (req, res) => {

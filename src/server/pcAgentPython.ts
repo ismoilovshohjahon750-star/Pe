@@ -222,6 +222,17 @@ def _win32_unicode_type(text: str, is_locked: bool = False):
 
 def _get_foreground_title() -> str:
     if os.name != "nt":
+        try:
+            proc = subprocess.run(
+                ["xdotool", "getactivewindow", "getwindowname"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            if proc.returncode == 0:
+                return (proc.stdout or "").strip()
+        except Exception:
+            pass
         return ""
     try:
         hwnd = ctypes.windll.user32.GetForegroundWindow()
@@ -237,9 +248,49 @@ def _get_foreground_title() -> str:
         return ""
 
 
+def _list_windows_linux() -> list:
+    if os.name == "nt":
+        return []
+    try:
+        proc = subprocess.run(
+            ["wmctrl", "-lGpx"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if proc.returncode != 0:
+            return []
+        active_title = _get_foreground_title()
+        results = []
+        for line in (proc.stdout or "").splitlines():
+            parts = line.split(None, 8)
+            if len(parts) < 9:
+                continue
+            wid, _desk, pid_str, x_str, y_str, w_str, h_str, _cls, title = parts
+            title = title.strip()
+            if not title:
+                continue
+            try:
+                results.append({
+                    "windowId": wid,
+                    "title": title,
+                    "pid": int(pid_str),
+                    "x": int(x_str),
+                    "y": int(y_str),
+                    "width": int(w_str),
+                    "height": int(h_str),
+                    "active": bool(active_title and title == active_title),
+                })
+            except ValueError:
+                continue
+        return results
+    except Exception:
+        return []
+
+
 def _list_windows_nt() -> list:
     if os.name != "nt":
-        return []
+        return _list_windows_linux()
     user32 = ctypes.windll.user32
     fg = user32.GetForegroundWindow()
     results = []
@@ -289,9 +340,17 @@ def _list_windows_nt() -> list:
 
 
 def _focus_matching_window(keywords: list[str]) -> str:
-    if os.name != "nt" or not keywords:
+    if not keywords:
         return ""
     wins = _list_windows_nt()
+    if os.name != "nt":
+        for w in wins:
+            title = w.get("title", "")
+            tlow = title.lower()
+            if any(k.lower() in tlow for k in keywords if k):
+                subprocess.run(["wmctrl", "-ia", str(w["windowId"])], capture_output=True, timeout=2)
+                return title
+        return ""
     user32 = ctypes.windll.user32
     for w in wins:
         title = w.get("title", "")
@@ -428,7 +487,14 @@ def run_tool(tool: str, args: dict):
         elif os.name == "nt":
             _win32_unicode_type(text, is_locked)
         else:
-            pyautogui.write(text, interval=0.005)
+            if text and shutil.which("xdotool"):
+                subprocess.run(
+                    ["xdotool", "type", "--clearmodifiers", "--delay", "4", "--", text],
+                    capture_output=True,
+                    timeout=10,
+                )
+            else:
+                pyautogui.write(text, interval=0.005)
         if args.get("enter"):
             pyautogui.press("enter")
         _FORCE_FRAME = True
@@ -492,8 +558,6 @@ def run_tool(tool: str, args: dict):
         return {"windows": _list_windows_nt()}
 
     if tool == "window_control":
-        if os.name != "nt":
-            return "window_control is only supported on Windows"
         wins = _list_windows_nt()
         q = str(args.get("windowId") or "active").strip()
         target = next((w for w in wins if w["windowId"] == q), None)
@@ -503,8 +567,27 @@ def run_tool(tool: str, args: dict):
             target = next((w for w in wins if w["active"]), None)
         if not target:
             raise ValueError(f"Window not found: {q}")
-        hwnd = int(target["windowId"])
         act = str(args.get("action") or "focus").lower()
+        if os.name != "nt":
+            wid = str(target["windowId"])
+            if act == "minimize" and shutil.which("xdotool"):
+                subprocess.run(["xdotool", "windowminimize", wid], capture_output=True, timeout=3)
+            elif act == "maximize" and shutil.which("wmctrl"):
+                subprocess.run(["wmctrl", "-ir", wid, "-b", "add,maximized_vert,maximized_horz"], capture_output=True, timeout=3)
+                subprocess.run(["wmctrl", "-ia", wid], capture_output=True, timeout=3)
+            elif act == "close" and shutil.which("wmctrl"):
+                subprocess.run(["wmctrl", "-ic", wid], capture_output=True, timeout=3)
+            elif act in ("move", "resize") and shutil.which("wmctrl"):
+                nx = int(args.get("x", target["x"]))
+                ny = int(args.get("y", target["y"]))
+                nw = int(args.get("width", target["width"]))
+                nh = int(args.get("height", target["height"]))
+                subprocess.run(["wmctrl", "-ir", wid, "-e", f"0,{nx},{ny},{nw},{nh}"], capture_output=True, timeout=3)
+            elif shutil.which("wmctrl"):
+                subprocess.run(["wmctrl", "-ia", wid], capture_output=True, timeout=3)
+            _FORCE_FRAME = True
+            return f"{act} on {target['title']}"
+        hwnd = int(target["windowId"])
         user32 = ctypes.windll.user32
         if act == "minimize":
             user32.ShowWindow(hwnd, 6)
@@ -586,18 +669,33 @@ def run_tool(tool: str, args: dict):
             _FORCE_FRAME = True
             return f"Opened {app or 'app'}" + (f" (window: {appeared})" if appeared else "")
         if app in ("notepad", "mousepad", "editor"):
-            subprocess.Popen(["xdg-open", file_path or "."])
+            editor_bin = next((b for b in ("mousepad", "xed", "gedit", "kate", "xdg-open") if shutil.which(b)), "xdg-open")
+            subprocess.Popen([editor_bin, file_path or "."])
             _FORCE_FRAME = True
-            return "Opened editor"
+            return f"Opened {editor_bin}"
         if app in ("explorer", "files"):
             subprocess.Popen(["xdg-open", file_path or str(Path.home() / "Desktop")])
             _FORCE_FRAME = True
             return "Opened files"
         if app in ("calculator", "calc", "galculator"):
-            subprocess.Popen("galculator", shell=True)
+            calc_bin = next((b for b in ("galculator", "gnome-calculator", "qalculate-gtk", "xcalc") if shutil.which(b)), "galculator")
+            subprocess.Popen([calc_bin])
             _FORCE_FRAME = True
-            return "Opened calculator"
-        subprocess.Popen("bash", shell=True)
+            return f"Opened {calc_bin}"
+        if app in ("terminal", "powershell", "cmd", "bash"):
+            term_bin = next(
+                (b for b in ("qterminal", "xfce4-terminal", "gnome-terminal", "konsole", "mate-terminal", "lxterminal", "xterm") if shutil.which(b)),
+                None,
+            )
+            if term_bin:
+                subprocess.Popen([term_bin])
+                _FORCE_FRAME = True
+                return f"Opened {term_bin}"
+        if app and shutil.which(app):
+            subprocess.Popen([app])
+            _FORCE_FRAME = True
+            return f"Opened {app}"
+        subprocess.Popen("x-terminal-emulator || bash", shell=True)
         _FORCE_FRAME = True
         return "Opened terminal"
 

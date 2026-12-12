@@ -35,6 +35,8 @@ export function PcConnectModal({
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
   const exeBuildCommand = `cd $HOME; curl.exe -sL "${origin}/api/real-pc-agent-builder.bat" -o JarvisPcAgent-Setup.bat; .\\JarvisPcAgent-Setup.bat`;
+  const kaliRunCommand = `curl -sL "${origin}/api/kali-agent.sh" -o ~/jarvis-kali-agent.sh && chmod +x ~/jarvis-kali-agent.sh && ~/jarvis-kali-agent.sh`;
+  const kaliServiceCommand = `~/jarvis-kali-agent.sh --service`;
   const pipCommand = 'pip install mss pillow pyautogui websockets';
   const pyRunCommand = `cd $HOME; python -c "import urllib.request,runpy; urllib.request.urlretrieve('${origin}/api/real-pc-agent.py','real-pc-agent.py'); runpy.run_path('real-pc-agent.py',run_name='__main__')"`;
 
@@ -209,12 +211,80 @@ export function PcConnectModal({
             </div>
           </div>
 
-          {/* Option 2: Python Agent */}
+          {/* Option 2: Kali Linux / Debian .sh Agent */}
+          <div className={`${LIQUID_CARD} p-4 space-y-3.5`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold text-white">
+                <Terminal className="w-4 h-4 text-emerald-300" strokeWidth={1.75} />
+                <span>2-usul: Haqiqiy Kali Linux / Debian (.sh Agent)</span>
+              </div>
+              <a
+                href="/api/kali-agent.sh"
+                download="jarvis-kali-agent.sh"
+                className={LIQUID_PILL_BTN}
+              >
+                <Download className="w-3.5 h-3.5 relative z-10" strokeWidth={1.75} />
+                <span className="relative z-10">jarvis-kali-agent.sh</span>
+              </a>
+            </div>
+            <p className="text-white/70 leading-relaxed">
+              Kali Linux PEP 668 xatolarisiz <span className="font-mono-tabular text-emerald-200">~/.jarvis-agent/venv</span>{' '}
+              ichiga <span className="font-mono-tabular text-white/90">scrot, xdotool, xclip, wmctrl</span> va Python
+              kutubxonalarini avtomatik o‘rnatib, Kali ish stolingizni jonli MCP boshqaruviga ulaydi.
+            </p>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-[11px] text-white/70">
+                <span>Kali Terminalda bir buyruqda o‘rnatish va ulash:</span>
+                <button
+                  type="button"
+                  onClick={() => copyText('kali', kaliRunCommand)}
+                  className={`${LIQUID_PILL_BTN} px-3 py-1`}
+                >
+                  {copiedStep === 'kali' ? (
+                    <Check className="w-3 h-3 text-emerald-300 relative z-10" strokeWidth={2} />
+                  ) : (
+                    <Copy className="w-3 h-3 relative z-10" strokeWidth={1.75} />
+                  )}
+                  <span className="relative z-10">{copiedStep === 'kali' ? 'Nusxalandi' : 'Nusxalash'}</span>
+                </button>
+              </div>
+              <input
+                type="text"
+                readOnly
+                value={kaliRunCommand}
+                onClick={(e) => e.currentTarget.select()}
+                aria-label="Kali Linux sh agent o'rnatish buyrug'i"
+                className={LIQUID_INPUT}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-white/60">
+              <span>
+                Fonda doimiy servis sifatida yoqish:{' '}
+                <code className="text-emerald-200 font-mono-tabular">{kaliServiceCommand}</code>
+              </span>
+              <button
+                type="button"
+                onClick={() => copyText('kali-svc', kaliServiceCommand)}
+                className={`${LIQUID_PILL_BTN} px-3 py-1`}
+              >
+                {copiedStep === 'kali-svc' ? (
+                  <Check className="w-3 h-3 text-emerald-300 relative z-10" strokeWidth={2} />
+                ) : (
+                  <Copy className="w-3 h-3 relative z-10" strokeWidth={1.75} />
+                )}
+                <span className="relative z-10">{copiedStep === 'kali-svc' ? 'Nusxalandi' : 'Servis'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Option 3: Python Agent */}
           <div className={`${LIQUID_CARD} p-4 space-y-3.5`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-semibold text-white">
                 <Terminal className="w-4 h-4 text-white/90" strokeWidth={1.75} />
-                <span>2-usul: Python Agent (Win+L himoyasi bilan)</span>
+                <span>3-usul: Python Agent (Win+L himoyasi bilan)</span>
               </div>
               <a
                 href="/api/real-pc-agent.py"
