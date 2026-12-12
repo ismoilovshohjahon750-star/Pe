@@ -86,6 +86,8 @@ test('buildPythonPcAgent includes Win+L lock, keepalive, DPI awareness, Unicode 
   assert.ok(py.includes('reconnecting in 1s'));
   assert.ok(py.includes('_list_windows_linux'));
   assert.ok(py.includes('qterminal'));
+  assert.ok(py.includes('_ensure_linux_x11_env'));
+  assert.ok(py.includes('XAUTHORITY'));
 });
 
 test('buildKaliLinuxSetupScript generates PEP 668 safe bash installer with X11 tools and service modes', () => {
@@ -93,6 +95,7 @@ test('buildKaliLinuxSetupScript generates PEP 668 safe bash installer with X11 t
   assert.ok(sh.startsWith('#!/usr/bin/env bash'));
   assert.ok(sh.includes('https://example.com/api/real-pc-agent.py'));
   assert.ok(sh.includes('python3 -m venv'));
+  assert.ok(sh.includes('XAUTHORITY'));
   assert.ok(sh.includes('xdotool'));
   assert.ok(sh.includes('wmctrl'));
   assert.ok(sh.includes('jarvis-kali-agent.service'));

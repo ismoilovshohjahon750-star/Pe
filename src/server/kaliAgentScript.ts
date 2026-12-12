@@ -59,10 +59,39 @@ if [ "$MODE" = "stop" ]; then
   exit 0
 fi
 
-# Ensure X11 DISPLAY is configured
+# Ensure X11 DISPLAY and XAUTHORITY are configured (fixes FileNotFoundError: /root/.Xauthority)
 if [ -z "\${DISPLAY:-}" ]; then
-  export DISPLAY=":0"
-  warn "DISPLAY o'rnatilmagan edi, avtomatik DISPLAY=:0 tanlandi."
+  FIRST_SOCK="$(ls -1 /tmp/.X11-unix/X* 2>/dev/null | head -n 1 || true)"
+  if [ -n "$FIRST_SOCK" ]; then
+    export DISPLAY=":\${FIRST_SOCK##*X}"
+  else
+    export DISPLAY=":0"
+  fi
+  warn "DISPLAY o'rnatilmagan edi, avtomatik DISPLAY=\${DISPLAY} tanlandi."
+fi
+
+if [ -z "\${XAUTHORITY:-}" ] || [ ! -f "\${XAUTHORITY:-}" ]; then
+  FOUND_XAUTH=""
+  if [ -n "\${SUDO_USER:-}" ] && [ -f "/home/\${SUDO_USER}/.Xauthority" ]; then
+    FOUND_XAUTH="/home/\${SUDO_USER}/.Xauthority"
+  fi
+  if [ -z "$FOUND_XAUTH" ] && command -v ps >/dev/null 2>&1; then
+    FOUND_XAUTH="$(ps -eo args 2>/dev/null | awk '/Xorg|Xwayland|Xvfb/ {for(i=1;i<=NF;i++) if($i=="-auth" && (i+1)<=NF){print $(i+1); exit}}' || true)"
+  fi
+  if [ -z "$FOUND_XAUTH" ] || [ ! -f "$FOUND_XAUTH" ]; then
+    for cand in "\${HOME}/.Xauthority" /home/*/.Xauthority /run/user/*/gdm/Xauthority /run/user/*/.Xauthority /run/lightdm/*/* /var/run/lightdm/*/* /root/.Xauthority; do
+      if [ -f "$cand" ]; then
+        FOUND_XAUTH="$cand"
+        break
+      fi
+    done
+  fi
+  if [ -z "$FOUND_XAUTH" ]; then
+    FOUND_XAUTH="\${HOME}/.Xauthority"
+    touch "$FOUND_XAUTH" 2>/dev/null || true
+  fi
+  export XAUTHORITY="$FOUND_XAUTH"
+  log "XAUTHORITY aniqlandi: $XAUTHORITY"
 fi
 
 if [ "\${XDG_SESSION_TYPE:-}" = "wayland" ]; then
@@ -124,7 +153,8 @@ chmod +x "$AGENT_PY"
 # Create reusable launcher helper
 cat > "\${INSTALL_DIR}/start-agent.sh" <<EOF
 #!/usr/bin/env bash
-export DISPLAY="\\\${DISPLAY:-:0}"
+export DISPLAY="\\\${DISPLAY:-\${DISPLAY}}"
+export XAUTHORITY="\\\${XAUTHORITY:-\${XAUTHORITY}}"
 exec "\${VENV_PY}" "\${AGENT_PY}"
 EOF
 chmod +x "\${INSTALL_DIR}/start-agent.sh"
@@ -149,6 +179,7 @@ After=graphical-session.target network-online.target
 [Service]
 Type=simple
 Environment=DISPLAY=\${DISPLAY}
+Environment=XAUTHORITY=\${XAUTHORITY}
 ExecStart=\${VENV_PY} \${AGENT_PY}
 Restart=always
 RestartSec=2

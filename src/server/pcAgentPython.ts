@@ -17,6 +17,7 @@ import io
 import json
 import os
 import platform
+import glob
 import shutil
 import socket
 import subprocess
@@ -24,6 +25,70 @@ import sys
 import time
 import webbrowser
 from pathlib import Path
+
+
+def _ensure_linux_x11_env():
+    if os.name == "nt":
+        return
+    if not os.environ.get("DISPLAY"):
+        x_socks = sorted(glob.glob("/tmp/.X11-unix/X*"))
+        if x_socks:
+            disp_num = os.path.basename(x_socks[0]).lstrip("X")
+            if disp_num.isdigit():
+                os.environ["DISPLAY"] = f":{disp_num}"
+        if not os.environ.get("DISPLAY"):
+            os.environ["DISPLAY"] = ":0"
+
+    cur_xauth = os.environ.get("XAUTHORITY", "")
+    if cur_xauth and os.path.isfile(cur_xauth):
+        return
+
+    candidates = []
+    sudo_user = os.environ.get("SUDO_USER", "").strip()
+    if sudo_user:
+        candidates.append(f"/home/{sudo_user}/.Xauthority")
+    candidates.append(str(Path.home() / ".Xauthority"))
+
+    # Inspect /proc for active Xorg/Xwayland -auth argument
+    try:
+        for cmdline_path in glob.glob("/proc/[0-9]*/cmdline"):
+            try:
+                raw = Path(cmdline_path).read_bytes()
+                parts = [p.decode("utf-8", errors="ignore") for p in raw.split(b"\\x00") if p]
+                if not parts:
+                    continue
+                exe_name = os.path.basename(parts[0])
+                if exe_name in ("Xorg", "X", "Xwayland", "Xvfb") and "-auth" in parts:
+                    idx = parts.index("-auth")
+                    if idx + 1 < len(parts):
+                        candidates.append(parts[idx + 1])
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    candidates.extend(sorted(glob.glob("/home/*/.Xauthority")))
+    candidates.extend(sorted(glob.glob("/run/user/*/gdm/Xauthority")))
+    candidates.extend(sorted(glob.glob("/run/user/*/.Xauthority")))
+    candidates.extend(sorted(glob.glob("/run/lightdm/*/*")))
+    candidates.extend(sorted(glob.glob("/var/run/lightdm/*/*")))
+    candidates.append("/root/.Xauthority")
+
+    for cand in candidates:
+        if cand and os.path.isfile(cand):
+            os.environ["XAUTHORITY"] = cand
+            return
+
+    # Fallback: ensure file exists so python-xlib Xauthority() does not raise FileNotFoundError
+    fallback_xauth = str(Path.home() / ".Xauthority")
+    try:
+        Path(fallback_xauth).touch(exist_ok=True)
+        os.environ["XAUTHORITY"] = fallback_xauth
+    except Exception:
+        pass
+
+
+_ensure_linux_x11_env()
 
 import mss
 import pyautogui
