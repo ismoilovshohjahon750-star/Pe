@@ -32,7 +32,7 @@ interface McpToolDef {
 
 const DEVICE_SELECTOR_PROP = {
   type: 'string',
-  description: 'Optional target: "real-win10" or "linux"',
+  description: 'Optional target: "real-win10", "phone", or "linux"',
 };
 
 const MCP_TOOLS: McpToolDef[] = [
@@ -291,6 +291,51 @@ const MCP_TOOLS: McpToolDef[] = [
     },
   },
   {
+    name: 'instagram_auto_skip',
+    description:
+      'Enable, disable, or configure automatic Instagram Reel skipping on a connected Android phone so each video automatically swipes to the next Reel as soon as it finishes.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        enabled: {
+          type: 'boolean',
+          description: 'Turn automatic Instagram Reel skipping on (true) or off (false)',
+        },
+        mode: {
+          type: 'string',
+          enum: ['auto', 'media_session', 'visual', 'timer'],
+          description: 'Detection strategy: auto (MediaSession + seekbar + fallback), media_session, visual, or timer',
+        },
+        fallbackIntervalSec: {
+          type: 'number',
+          description: 'Optional fallback timer in seconds (0 disables fallback in auto mode; default 12 in timer mode)',
+        },
+        resetCounter: {
+          type: 'boolean',
+          description: 'Reset skipped Reels counter to 0',
+        },
+        device: DEVICE_SELECTOR_PROP,
+      },
+    },
+  },
+  {
+    name: 'phone_action',
+    description:
+      'Execute an Android phone quick action on the connected phone agent: next_reel (swipe up), prev_reel (swipe down), open_instagram, like_double_tap, home, or back.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['next_reel', 'prev_reel', 'open_instagram', 'like_double_tap', 'home', 'back'],
+          description: 'Android phone action to execute',
+        },
+        device: DEVICE_SELECTOR_PROP,
+      },
+      required: ['action'],
+    },
+  },
+  {
     name: 'clipboard_get',
     description: 'Read current text contents from the OS clipboard on Windows PC or Linux desktop.',
     inputSchema: {
@@ -473,6 +518,7 @@ function getPostActionSettleMs(name: string, args: Record<string, unknown>, targ
       return args.button === 'double' ? (isWin ? 1200 : 650) : (isWin ? 750 : 350);
     case 'desktop_drag':
     case 'desktop_scroll':
+    case 'phone_action':
       return isWin ? 550 : 280;
     default:
       return 0;
@@ -603,8 +649,13 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
     const target = realWin10Bridge.getExecutionTarget();
     const deviceSelector = typeof args.device === 'string' && args.device.trim() ? args.device.trim() : undefined;
     const requestedRealDevice =
-      Boolean(deviceSelector && (deviceSelector.toLowerCase() === 'real-win10' || deviceSelector.toLowerCase() === 'pc')) ||
-      name === 'unlock_pc';
+      Boolean(
+        deviceSelector &&
+          ['real-win10', 'pc', 'phone', 'android'].includes(deviceSelector.toLowerCase()),
+      ) ||
+      name === 'unlock_pc' ||
+      name === 'instagram_auto_skip' ||
+      name === 'phone_action';
 
     if (target === 'linux' && !requestedRealDevice && !realLinuxDesktop.getStatus().running) {
       await realLinuxDesktop.ensureStarted();
@@ -923,6 +974,15 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
           linuxResult = { content: [{ type: 'text', text: linuxSummary }] };
           break;
         }
+        case 'instagram_auto_skip':
+        case 'phone_action':
+          linuxSummary =
+            'Android telefon ulanmagan. Avval "Telefon ulash" oynasidan jarvis-phone-agent.sh ni Termux yoki kompyuter ADB orqali ishga tushiring.';
+          linuxResult = {
+            isError: true,
+            content: [{ type: 'text', text: linuxSummary }],
+          };
+          break;
         default:
           linuxSummary = `Unsupported tool on Linux: ${name}`;
           linuxResult = {
@@ -1009,6 +1069,7 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
         'open_app',
         'window_control',
         'unlock_pc',
+        'phone_action',
       ]);
       const content: Array<Record<string, unknown>> = [];
       let postScreenMeta: unknown = null;
@@ -1250,6 +1311,18 @@ async function callMcpTool(name: string, args: Record<string, unknown>) {
             {
               type: 'text',
               text: 'unlock_pc faqat ulangan Windows PC (Win+L qulf ekrani) uchun ishlaydi.',
+            },
+          ],
+        };
+      }
+      case 'instagram_auto_skip':
+      case 'phone_action': {
+        return {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Android telefon ulanmagan. Avval "Telefon ulash" bo‘limidan jarvis-phone-agent.sh orqali telefonni ulang.',
             },
           ],
         };

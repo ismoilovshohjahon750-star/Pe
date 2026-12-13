@@ -1,5 +1,15 @@
 import { useState } from 'react';
-import { Check, Copy, Download, Monitor, Terminal, Unplug, X } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Download,
+  Instagram,
+  Monitor,
+  Smartphone,
+  Terminal,
+  Unplug,
+  X,
+} from 'lucide-react';
 import type { ExecutionTarget, RealAgentStatus } from '../desktop/bridge.ts';
 import { copyTextCrossBrowser } from '../utils/clipboard.ts';
 import {
@@ -20,6 +30,8 @@ interface PcConnectModalProps {
   onClose: () => void;
 }
 
+type DeviceTab = 'phone' | 'windows' | 'kali';
+
 export function PcConnectModal({
   open,
   status,
@@ -28,12 +40,19 @@ export function PcConnectModal({
   onDisconnectPc,
   onClose,
 }: PcConnectModalProps) {
+  const isPhoneConnected =
+    status.deviceType === 'phone' || /android/i.test(status.osVersion || '');
+  const [activeTab, setActiveTab] = useState<DeviceTab>(
+    isPhoneConnected ? 'phone' : 'phone',
+  );
   const [copiedStep, setCopiedStep] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
 
   if (!open) return null;
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+  const phoneTermuxCommand = `curl -sL "${origin}/api/phone-agent.sh" -o ~/jarvis-phone-agent.sh && chmod +x ~/jarvis-phone-agent.sh && ~/jarvis-phone-agent.sh`;
+  const phoneWirelessCommand = `ADB_TARGET=127.0.0.1:PORT ~/jarvis-phone-agent.sh`;
   const exeBuildCommand = `cd $HOME; curl.exe -sL "${origin}/api/real-pc-agent-builder.bat" -o JarvisPcAgent-Setup.bat; .\\JarvisPcAgent-Setup.bat`;
   const kaliRunCommand = `curl -sL "${origin}/api/kali-agent.sh" -o ~/jarvis-kali-agent.sh && chmod +x ~/jarvis-kali-agent.sh && ~/jarvis-kali-agent.sh`;
   const kaliServiceCommand = `~/jarvis-kali-agent.sh --service`;
@@ -53,7 +72,7 @@ export function PcConnectModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Haqiqiy kompyuterni ulash"
+      aria-label="Telefon va kompyuterni ulash"
       className={LIQUID_MODAL_BACKDROP}
     >
       <div className={`${LIQUID_MODAL_SHELL} max-w-2xl`}>
@@ -61,19 +80,25 @@ export function PcConnectModal({
         <div className="px-6 py-4 border-b border-white/15 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-full backdrop-blur-xl bg-white/[0.1] border border-white/25 shadow-[inset_1px_1px_1px_rgba(255,255,255,0.5)] flex items-center justify-center shrink-0">
-              <Monitor className="w-4 h-4 text-white/95" strokeWidth={1.75} />
+              {isPhoneConnected || activeTab === 'phone' ? (
+                <Smartphone className="w-4 h-4 text-pink-200" strokeWidth={1.75} />
+              ) : (
+                <Monitor className="w-4 h-4 text-white/95" strokeWidth={1.75} />
+              )}
             </div>
             <div>
-              <h2 className="text-base font-semibold text-white">Haqiqiy PC ni ulash</h2>
+              <h2 className="text-base font-semibold text-white">
+                Telefon va Kompyuterni Ulash
+              </h2>
               <p className="text-xs text-white/65 mt-0.5">
-                Kompyuteringiz ekranini jonli uzating yoki Python agent orqali to‘liq MCP boshqaruviga ulang.
+                Android telefon (Instagram Reels avto-o‘tkazish), Windows PC yoki Kali Linux ni ulang.
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close PC modal"
+            aria-label="Close modal"
             className={LIQUID_ICON_BTN}
           >
             <X className="w-4 h-4 relative z-10" strokeWidth={1.75} />
@@ -94,12 +119,15 @@ export function PcConnectModal({
               <div>
                 <div className="font-medium text-white">
                   {status.connected
-                    ? `Ulandi: ${status.hostname || 'Real PC'} (${status.screenWidth}×${status.screenHeight})`
-                    : 'Haqiqiy PC kutilmoqda (ulanmagan)'}
+                    ? `Ulandi (${isPhoneConnected ? 'Telefon' : 'PC'}): ${status.hostname || 'Qurilma'} (${status.screenWidth}×${status.screenHeight})`
+                    : 'Qurilma ulanishi kutilmoqda'}
                 </div>
                 {status.connected && (
                   <div className="text-white/65 mt-0.5">
-                    {status.osVersion || 'PC'} · {status.username || 'User'} · {status.fps} FPS
+                    {status.osVersion || 'Device'} · {status.username || 'User'} · {status.fps} FPS
+                    {isPhoneConnected && status.instagramAutoSkip
+                      ? ` · Instagram Avto: ${status.instagramAutoSkip.enabled ? 'YOQIQ' : "O'CHIQ"} (${status.instagramAutoSkip.skippedCount})`
+                      : ''}
                   </div>
                 )}
               </div>
@@ -116,7 +144,7 @@ export function PcConnectModal({
                     }}
                     className={LIQUID_PILL_BTN}
                   >
-                    <span className="relative z-10">Linux ekraniga qaytish</span>
+                    <span className="relative z-10">VPS panelga qaytish</span>
                   </button>
                 ) : (
                   <button
@@ -127,7 +155,9 @@ export function PcConnectModal({
                     }}
                     className={LIQUID_PILL_BTN}
                   >
-                    <span className="relative z-10">Haqiqiy PC ekranini ochish</span>
+                    <span className="relative z-10">
+                      {isPhoneConnected ? 'Telefon ekranini ochish' : 'Haqiqiy PC ekranini ochish'}
+                    </span>
                   </button>
                 )}
 
@@ -140,12 +170,12 @@ export function PcConnectModal({
                       setDisconnecting(true);
                       void onDisconnectPc().finally(() => setDisconnecting(false));
                     }}
-                    aria-label="Ulangan PC ni ajratish"
+                    aria-label="Ulangan qurilmani ajratish"
                     className={`${LIQUID_PILL_BTN} bg-rose-500/25 supports-[backdrop-filter]:bg-rose-500/25 !border-rose-400/60 hover:bg-rose-500/35 hover:supports-[backdrop-filter]:bg-rose-500/35 text-rose-50`}
                   >
                     <Unplug className="w-3.5 h-3.5 relative z-10" strokeWidth={1.75} />
                     <span className="relative z-10">
-                      {disconnecting ? 'Ajratilmoqda...' : 'PC ni ajratish'}
+                      {disconnecting ? 'Ajratilmoqda...' : 'Ajratish'}
                     </span>
                   </button>
                 )}
@@ -153,206 +183,345 @@ export function PcConnectModal({
             )}
           </div>
 
-
-
-          {/* Option 1: Native Windows .exe Background Agent */}
-          <div className={`${LIQUID_CARD} p-4 space-y-3.5`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-semibold text-white">
-                <Monitor className="w-4 h-4 text-cyan-300" strokeWidth={1.75} />
-                <span>1-usul: Fonda ishlovchi Windows .exe Agent (Tavsiya etiladi · Win+L qulfini ochish bilan)</span>
-              </div>
-              <a
-                href="/api/real-pc-agent-builder.bat"
-                download="JarvisPcAgent-Setup.bat"
-                className={LIQUID_PILL_BTN}
-              >
-                <Download className="w-3.5 h-3.5 relative z-10" strokeWidth={1.75} />
-                <span className="relative z-10">JarvisPcAgent-Setup.bat</span>
-              </a>
-            </div>
-            <p className="text-white/70 leading-relaxed">
-              Windows ichidagi tayyor <span className="font-mono-tabular text-white/95">.NET csc.exe</span> orqali{' '}
-              <span className="font-mono-tabular text-cyan-200">%ProgramData%\JarvisAgent\JarvisPcAgent.exe</span>{' '}
-              faylini tuzib, <span className="font-mono-tabular text-white/95">JarvisPcAgentService</span> (LocalSystem)
-              sifatida fonda ishga tushiradi va aloqa uzilsa avtomatik qayta ulanadi.
-            </p>
-            <div className="rounded-2xl bg-cyan-500/10 border border-cyan-300/25 px-3.5 py-2.5 text-cyan-100/90 leading-relaxed">
-              <strong>Win+L (Qulf ekrani va PIN/Parol bilan ochish):</strong> O‘rnatish vaqtida Administrator (UAC)
-              ruxsatini tasdiqlasangiz, <span className="font-mono-tabular">Win+L</span> bosilganda ham aloqa uzilmaydi,
-              qulf ekrani (<span className="font-mono-tabular">Winlogon</span>) jonli ko‘rinadi va PIN/parolingizni
-              yozib (yoki J.A.R.V.I.S. ga "qulfni och" deb aytib) kompyuter qulfini masofadan ochishingiz mumkin.
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-white/70">
-                <span>PowerShell orqali .exe yaratish va fonda yoqish:</span>
-                <button
-                  type="button"
-                  onClick={() => copyText('exe', exeBuildCommand)}
-                  className={`${LIQUID_PILL_BTN} px-3 py-1`}
-                >
-                  {copiedStep === 'exe' ? (
-                    <Check className="w-3 h-3 text-emerald-300 relative z-10" strokeWidth={2} />
-                  ) : (
-                    <Copy className="w-3 h-3 relative z-10" strokeWidth={1.75} />
-                  )}
-                  <span className="relative z-10">{copiedStep === 'exe' ? 'Nusxalandi' : 'Nusxalash'}</span>
-                </button>
-              </div>
-              <input
-                type="text"
-                readOnly
-                value={exeBuildCommand}
-                onClick={(e) => e.currentTarget.select()}
-                aria-label="Windows exe agent yaratish buyrug'i"
-                className={LIQUID_INPUT}
-              />
-            </div>
+          {/* Tabs */}
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveTab('phone')}
+              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-2xl border text-xs font-semibold transition-all cursor-pointer ${
+                activeTab === 'phone'
+                  ? 'bg-pink-500/25 border-pink-400/60 text-white shadow-[0_0_18px_rgba(236,72,153,0.25)]'
+                  : 'bg-white/[0.04] border-white/15 text-white/70 hover:text-white hover:bg-white/[0.08]'
+              }`}
+            >
+              <Smartphone className="w-4 h-4 text-pink-300" strokeWidth={1.75} />
+              <span>Telefon (Android)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('windows')}
+              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-2xl border text-xs font-semibold transition-all cursor-pointer ${
+                activeTab === 'windows'
+                  ? 'bg-cyan-500/25 border-cyan-400/60 text-white shadow-[0_0_18px_rgba(34,211,238,0.25)]'
+                  : 'bg-white/[0.04] border-white/15 text-white/70 hover:text-white hover:bg-white/[0.08]'
+              }`}
+            >
+              <Monitor className="w-4 h-4 text-cyan-300" strokeWidth={1.75} />
+              <span>Windows PC</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('kali')}
+              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-2xl border text-xs font-semibold transition-all cursor-pointer ${
+                activeTab === 'kali'
+                  ? 'bg-emerald-500/25 border-emerald-400/60 text-white shadow-[0_0_18px_rgba(52,211,153,0.25)]'
+                  : 'bg-white/[0.04] border-white/15 text-white/70 hover:text-white hover:bg-white/[0.08]'
+              }`}
+            >
+              <Terminal className="w-4 h-4 text-emerald-300" strokeWidth={1.75} />
+              <span>Kali Linux</span>
+            </button>
           </div>
 
-          {/* Option 2: Kali Linux / Debian .sh Agent */}
-          <div className={`${LIQUID_CARD} p-4 space-y-3.5`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-semibold text-white">
-                <Terminal className="w-4 h-4 text-emerald-300" strokeWidth={1.75} />
-                <span>2-usul: Haqiqiy Kali Linux / Debian (.sh Agent)</span>
-              </div>
-              <a
-                href="/api/kali-agent.sh"
-                download="jarvis-kali-agent.sh"
-                className={LIQUID_PILL_BTN}
-              >
-                <Download className="w-3.5 h-3.5 relative z-10" strokeWidth={1.75} />
-                <span className="relative z-10">jarvis-kali-agent.sh</span>
-              </a>
-            </div>
-            <p className="text-white/70 leading-relaxed">
-              Kali Linux PEP 668 xatolarisiz <span className="font-mono-tabular text-emerald-200">~/.jarvis-agent/venv</span>{' '}
-              ichiga <span className="font-mono-tabular text-white/90">scrot, xdotool, xclip, wmctrl</span> va Python
-              kutubxonalarini avtomatik o‘rnatib, Kali ish stolingizni jonli MCP boshqaruviga ulaydi.
-            </p>
+          {activeTab === 'phone' && (
+            <div className="space-y-4">
+              <div className={`${LIQUID_CARD} p-4 space-y-3.5`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-white">
+                    <Instagram className="w-4 h-4 text-pink-300" strokeWidth={1.75} />
+                    <span>Android Telefon + Instagram Reels Avto-o‘tkazish</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href="/api/phone-agent.sh"
+                      download="jarvis-phone-agent.sh"
+                      className={LIQUID_PILL_BTN}
+                    >
+                      <Download className="w-3.5 h-3.5 relative z-10" strokeWidth={1.75} />
+                      <span className="relative z-10">jarvis-phone-agent.sh</span>
+                    </a>
+                    <a
+                      href="/api/real-phone-agent.py"
+                      download="real-phone-agent.py"
+                      className={LIQUID_PILL_BTN}
+                    >
+                      <Download className="w-3.5 h-3.5 relative z-10" strokeWidth={1.75} />
+                      <span className="relative z-10">real-phone-agent.py</span>
+                    </a>
+                  </div>
+                </div>
 
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-white/70">
-                <span>Kali Terminalda bir buyruqda o‘rnatish va ulash:</span>
+                <div className="rounded-2xl bg-pink-500/10 border border-pink-400/25 px-3.5 py-2.5 text-pink-100/90 leading-relaxed">
+                  <strong>Instagram video tugashi bilan avtomatik keyingi videoga o‘tish:</strong> Agent telefon
+                  ekranini jonli uzatadi va Instagram ochilganda{' '}
+                  <span className="font-mono-tabular">MediaSession</span> (playback tugashi / loop reset) hamda
+                  ekran pastidagi progress chizig‘ini kuzatadi. Video tugashi bilanoq avtomatik keyingi Reel ga
+                  surib yuboradi (J.A.R.V.I.S. ga «Instagram avto o‘tkazishni yoq» deyish ham mumkin).
+                </div>
+
+                <div className="space-y-2 text-white/75 leading-relaxed">
+                  <div className="font-semibold text-white">
+                    A) Kompyutersiz — Termux orqali to‘g‘ridan-to‘g‘ri telefonda:
+                  </div>
+                  <ol className="list-decimal list-inside space-y-1 text-white/70">
+                    <li>
+                      Telefonga <strong>Termux</strong> (F-Droid yoki GitHub) o‘rnating.
+                    </li>
+                    <li>
+                      <em>Sozlamalar → Dasturchi parametrlari → Simsiz nosozliklarni tuzatish (Wireless Debugging)</em>{' '}
+                      ni yoqing va Termux da bir marta <code className="text-cyan-200">pkg install android-tools && adb pair IP:PAIR_PORT</code> qiling.
+                    </li>
+                    <li>Quyidagi bir buyruqni Termux ga tashlang:</li>
+                  </ol>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-white/70">
+                    <span>Termux / Kali / Linux terminalda o‘rnatish va ishga tushirish:</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText('phone', phoneTermuxCommand)}
+                      className={`${LIQUID_PILL_BTN} px-3 py-1`}
+                    >
+                      {copiedStep === 'phone' ? (
+                        <Check className="w-3 h-3 text-emerald-300 relative z-10" strokeWidth={2} />
+                      ) : (
+                        <Copy className="w-3 h-3 relative z-10" strokeWidth={1.75} />
+                      )}
+                      <span className="relative z-10">{copiedStep === 'phone' ? 'Nusxalandi' : 'Nusxalash'}</span>
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    readOnly
+                    value={phoneTermuxCommand}
+                    onClick={(e) => e.currentTarget.select()}
+                    aria-label="Telefon agentini o'rnatish buyrug'i"
+                    className={LIQUID_INPUT}
+                  />
+                </div>
+
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between text-[11px] text-white/70">
+                    <span>B) Wireless ADB port bilan to‘g‘ridan-to‘g‘ri ulash (PORT o‘rniga ADB portini yozing):</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText('phone-wifi', phoneWirelessCommand)}
+                      className={`${LIQUID_PILL_BTN} px-3 py-1`}
+                    >
+                      {copiedStep === 'phone-wifi' ? (
+                        <Check className="w-3 h-3 text-emerald-300 relative z-10" strokeWidth={2} />
+                      ) : (
+                        <Copy className="w-3 h-3 relative z-10" strokeWidth={1.75} />
+                      )}
+                      <span className="relative z-10">{copiedStep === 'phone-wifi' ? 'Nusxalandi' : 'Nusxalash'}</span>
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    readOnly
+                    value={phoneWirelessCommand}
+                    onClick={(e) => e.currentTarget.select()}
+                    aria-label="Wireless ADB ulanish buyrug'i"
+                    className={LIQUID_INPUT}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'windows' && (
+            <div className="space-y-4">
+              {/* Native Windows .exe Background Agent */}
+              <div className={`${LIQUID_CARD} p-4 space-y-3.5`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-white">
+                    <Monitor className="w-4 h-4 text-cyan-300" strokeWidth={1.75} />
+                    <span>1-usul: Fonda ishlovchi Windows .exe Agent (Win+L bilan)</span>
+                  </div>
+                  <a
+                    href="/api/real-pc-agent-builder.bat"
+                    download="JarvisPcAgent-Setup.bat"
+                    className={LIQUID_PILL_BTN}
+                  >
+                    <Download className="w-3.5 h-3.5 relative z-10" strokeWidth={1.75} />
+                    <span className="relative z-10">JarvisPcAgent-Setup.bat</span>
+                  </a>
+                </div>
+                <p className="text-white/70 leading-relaxed">
+                  Windows ichidagi tayyor <span className="font-mono-tabular text-white/95">.NET csc.exe</span> orqali{' '}
+                  <span className="font-mono-tabular text-cyan-200">%ProgramData%\JarvisAgent\JarvisPcAgent.exe</span>{' '}
+                  faylini tuzib, <span className="font-mono-tabular text-white/95">JarvisPcAgentService</span> (LocalSystem)
+                  sifatida fonda ishga tushiradi va aloqa uzilsa avtomatik qayta ulanadi.
+                </p>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-white/70">
+                    <span>PowerShell orqali .exe yaratish va fonda yoqish:</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText('exe', exeBuildCommand)}
+                      className={`${LIQUID_PILL_BTN} px-3 py-1`}
+                    >
+                      {copiedStep === 'exe' ? (
+                        <Check className="w-3 h-3 text-emerald-300 relative z-10" strokeWidth={2} />
+                      ) : (
+                        <Copy className="w-3 h-3 relative z-10" strokeWidth={1.75} />
+                      )}
+                      <span className="relative z-10">{copiedStep === 'exe' ? 'Nusxalandi' : 'Nusxalash'}</span>
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    readOnly
+                    value={exeBuildCommand}
+                    onClick={(e) => e.currentTarget.select()}
+                    aria-label="Windows exe agent yaratish buyrug'i"
+                    className={LIQUID_INPUT}
+                  />
+                </div>
+              </div>
+
+              {/* Python Agent */}
+              <div className={`${LIQUID_CARD} p-4 space-y-3.5`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-white">
+                    <Terminal className="w-4 h-4 text-white/90" strokeWidth={1.75} />
+                    <span>2-usul: Python Agent (Windows / macOS)</span>
+                  </div>
+                  <a
+                    href="/api/real-pc-agent.py"
+                    download="real-pc-agent.py"
+                    className={LIQUID_PILL_BTN}
+                  >
+                    <Download className="w-3.5 h-3.5 relative z-10" strokeWidth={1.75} />
+                    <span className="relative z-10">real-pc-agent.py</span>
+                  </a>
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-white/70">
+                    <span>1-qadam: Kutubxonalarni o‘rnatish</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText('pip', pipCommand)}
+                      className={`${LIQUID_PILL_BTN} px-3 py-1`}
+                    >
+                      {copiedStep === 'pip' ? (
+                        <Check className="w-3 h-3 text-emerald-300 relative z-10" strokeWidth={2} />
+                      ) : (
+                        <Copy className="w-3 h-3 relative z-10" strokeWidth={1.75} />
+                      )}
+                      <span className="relative z-10">{copiedStep === 'pip' ? 'Nusxalandi' : 'Nusxalash'}</span>
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    readOnly
+                    value={pipCommand}
+                    onClick={(e) => e.currentTarget.select()}
+                    aria-label="Python kutubxonalarini o'rnatish buyrug'i"
+                    className={LIQUID_INPUT}
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-white/70">
+                    <span>2-qadam: Agentni ishga tushirish</span>
+                    <button
+                      type="button"
+                      onClick={() => copyText('run', pyRunCommand)}
+                      className={`${LIQUID_PILL_BTN} px-3 py-1`}
+                    >
+                      {copiedStep === 'run' ? (
+                        <Check className="w-3 h-3 text-emerald-300 relative z-10" strokeWidth={2} />
+                      ) : (
+                        <Copy className="w-3 h-3 relative z-10" strokeWidth={1.75} />
+                      )}
+                      <span className="relative z-10">{copiedStep === 'run' ? 'Nusxalandi' : 'Nusxalash'}</span>
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    readOnly
+                    value={pyRunCommand}
+                    onClick={(e) => e.currentTarget.select()}
+                    aria-label="Python agentni ishga tushirish buyrug'i"
+                    className={LIQUID_INPUT}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'kali' && (
+            <div className={`${LIQUID_CARD} p-4 space-y-3.5`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-semibold text-white">
+                  <Terminal className="w-4 h-4 text-emerald-300" strokeWidth={1.75} />
+                  <span>Haqiqiy Kali Linux / Debian (.sh Agent)</span>
+                </div>
+                <a
+                  href="/api/kali-agent.sh"
+                  download="jarvis-kali-agent.sh"
+                  className={LIQUID_PILL_BTN}
+                >
+                  <Download className="w-3.5 h-3.5 relative z-10" strokeWidth={1.75} />
+                  <span className="relative z-10">jarvis-kali-agent.sh</span>
+                </a>
+              </div>
+              <p className="text-white/70 leading-relaxed">
+                Kali Linux PEP 668 xatolarisiz <span className="font-mono-tabular text-emerald-200">~/.jarvis-agent/venv</span>{' '}
+                ichiga <span className="font-mono-tabular text-white/90">scrot, xdotool, xclip, wmctrl</span> va Python
+                kutubxonalarini avtomatik o‘rnatib, Kali ish stolingizni jonli MCP boshqaruviga ulaydi.
+              </p>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-[11px] text-white/70">
+                  <span>Kali Terminalda bir buyruqda o‘rnatish va ulash:</span>
+                  <button
+                    type="button"
+                    onClick={() => copyText('kali', kaliRunCommand)}
+                    className={`${LIQUID_PILL_BTN} px-3 py-1`}
+                  >
+                    {copiedStep === 'kali' ? (
+                      <Check className="w-3 h-3 text-emerald-300 relative z-10" strokeWidth={2} />
+                    ) : (
+                      <Copy className="w-3 h-3 relative z-10" strokeWidth={1.75} />
+                    )}
+                    <span className="relative z-10">{copiedStep === 'kali' ? 'Nusxalandi' : 'Nusxalash'}</span>
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  readOnly
+                  value={kaliRunCommand}
+                  onClick={(e) => e.currentTarget.select()}
+                  aria-label="Kali Linux sh agent o'rnatish buyrug'i"
+                  className={LIQUID_INPUT}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-white/60">
+                <span>
+                  Fonda doimiy servis sifatida yoqish:{' '}
+                  <code className="text-emerald-200 font-mono-tabular">{kaliServiceCommand}</code>
+                </span>
                 <button
                   type="button"
-                  onClick={() => copyText('kali', kaliRunCommand)}
+                  onClick={() => copyText('kali-svc', kaliServiceCommand)}
                   className={`${LIQUID_PILL_BTN} px-3 py-1`}
                 >
-                  {copiedStep === 'kali' ? (
+                  {copiedStep === 'kali-svc' ? (
                     <Check className="w-3 h-3 text-emerald-300 relative z-10" strokeWidth={2} />
                   ) : (
                     <Copy className="w-3 h-3 relative z-10" strokeWidth={1.75} />
                   )}
-                  <span className="relative z-10">{copiedStep === 'kali' ? 'Nusxalandi' : 'Nusxalash'}</span>
+                  <span className="relative z-10">{copiedStep === 'kali-svc' ? 'Nusxalandi' : 'Servis'}</span>
                 </button>
               </div>
-              <input
-                type="text"
-                readOnly
-                value={kaliRunCommand}
-                onClick={(e) => e.currentTarget.select()}
-                aria-label="Kali Linux sh agent o'rnatish buyrug'i"
-                className={LIQUID_INPUT}
-              />
             </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-white/60">
-              <span>
-                Fonda doimiy servis sifatida yoqish:{' '}
-                <code className="text-emerald-200 font-mono-tabular">{kaliServiceCommand}</code>
-              </span>
-              <button
-                type="button"
-                onClick={() => copyText('kali-svc', kaliServiceCommand)}
-                className={`${LIQUID_PILL_BTN} px-3 py-1`}
-              >
-                {copiedStep === 'kali-svc' ? (
-                  <Check className="w-3 h-3 text-emerald-300 relative z-10" strokeWidth={2} />
-                ) : (
-                  <Copy className="w-3 h-3 relative z-10" strokeWidth={1.75} />
-                )}
-                <span className="relative z-10">{copiedStep === 'kali-svc' ? 'Nusxalandi' : 'Servis'}</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Option 3: Python Agent */}
-          <div className={`${LIQUID_CARD} p-4 space-y-3.5`}>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-semibold text-white">
-                <Terminal className="w-4 h-4 text-white/90" strokeWidth={1.75} />
-                <span>3-usul: Python Agent (Win+L himoyasi bilan)</span>
-              </div>
-              <a
-                href="/api/real-pc-agent.py"
-                download="real-pc-agent.py"
-                className={LIQUID_PILL_BTN}
-              >
-                <Download className="w-3.5 h-3.5 relative z-10" strokeWidth={1.75} />
-                <span className="relative z-10">real-pc-agent.py</span>
-              </a>
-            </div>
-            <p className="text-white/65 leading-relaxed">
-              PowerShell <span className="font-mono-tabular text-white/90">irm | iex</span> Windows Defender
-              AMSI tomonidan bloklanadi. Sichqoncha, klaviatura va terminalni ham boshqarish uchun rasmiy
-              Python kutubxonalaridan foydalaning:
-            </p>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-white/70">
-                <span>1-qadam: Kutubxonalarni o‘rnatish</span>
-                <button
-                  type="button"
-                  onClick={() => copyText('pip', pipCommand)}
-                  className={`${LIQUID_PILL_BTN} px-3 py-1`}
-                >
-                  {copiedStep === 'pip' ? (
-                    <Check className="w-3 h-3 text-emerald-300 relative z-10" strokeWidth={2} />
-                  ) : (
-                    <Copy className="w-3 h-3 relative z-10" strokeWidth={1.75} />
-                  )}
-                  <span className="relative z-10">{copiedStep === 'pip' ? 'Nusxalandi' : 'Nusxalash'}</span>
-                </button>
-              </div>
-              <input
-                type="text"
-                readOnly
-                value={pipCommand}
-                onClick={(e) => e.currentTarget.select()}
-                aria-label="Python kutubxonalarini o'rnatish buyrug'i"
-                className={LIQUID_INPUT}
-              />
-            </div>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-white/70">
-                <span>2-qadam: Agentni ishga tushirish</span>
-                <button
-                  type="button"
-                  onClick={() => copyText('run', pyRunCommand)}
-                  className={`${LIQUID_PILL_BTN} px-3 py-1`}
-                >
-                  {copiedStep === 'run' ? (
-                    <Check className="w-3 h-3 text-emerald-300 relative z-10" strokeWidth={2} />
-                  ) : (
-                    <Copy className="w-3 h-3 relative z-10" strokeWidth={1.75} />
-                  )}
-                  <span className="relative z-10">{copiedStep === 'run' ? 'Nusxalandi' : 'Nusxalash'}</span>
-                </button>
-              </div>
-              <input
-                type="text"
-                readOnly
-                value={pyRunCommand}
-                onClick={(e) => e.currentTarget.select()}
-                aria-label="Python agentni ishga tushirish buyrug'i"
-                className={LIQUID_INPUT}
-              />
-            </div>
-          </div>
+          )}
         </div>
       </div>
     </div>

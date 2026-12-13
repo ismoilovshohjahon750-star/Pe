@@ -621,7 +621,7 @@ const ACTION_VERBS_REGEX =
   /\b(och|ochib|ochgin|yop|yopib|bos|bosgin|yoz|yozib|yarat|yaratib|o['‘`]?chir|o['‘`]?chirib|ishga tushir|tushir|yoq|yoqib|ulan|ulab|ko['‘`]?rsat|ko['‘`]?r|tekshir|o['‘`]?qi|o['‘`]?qib|saqla|qidir|top|topib|skrinshot|screenshot|rasm ol|bajar|bajargin|qil|qilib|ko['‘`]?chir|o['‘`]?rnat|to['‘`]?xtat|aylantir|kir|kirit|yubor|chiz|hisobla|kompilyatsiya|yangila|o['‘`]?qit|o['‘`]?rgan|oshir|tadqiq|izla|run|start|open|close|click|tap|press|type|write|create|make|delete|remove|read|list|scroll|move|drag|navigate|launch|execute|install|check|find|search|show|turn|vibrate|enable|disable|send|kill|train|study|открой|закрой|нажми|запусти|создай|удали|напиши|проверь|покажи)\b/i;
 
 const ACTION_TARGET_REGEX =
-  /\b(terminal|powershell|bash|cmd|brauzer|browser|chrome|chromium|edge|youtube|google|kalkulyator|calculator|notepad|mousepad|explorer|fayl|file|papka|folder|ekran|screen|fonar|torch|chiroq|ovoz|volume|yorug['‘`]?lik|brightness|ilova|dastur|app|url|sayt|site|oyna|window|kod|code|skript|script|kompyuter|pc|qulf|lock|unlock|pin|parol|linux|xotira|bilim|biliming|cloud\s*storage|o['‘`]?zingni)\b/i;
+  /\b(terminal|powershell|bash|cmd|brauzer|browser|chrome|chromium|edge|youtube|google|instagram|reels|reel|tiktok|telefon|phone|android|kalkulyator|calculator|notepad|mousepad|explorer|fayl|file|papka|folder|ekran|screen|fonar|torch|chiroq|ovoz|volume|yorug['‘`]?lik|brightness|ilova|dastur|app|url|sayt|site|oyna|window|kod|code|skript|script|kompyuter|pc|qulf|lock|unlock|pin|parol|linux|xotira|bilim|biliming|cloud\s*storage|o['‘`]?zingni)\b/i;
 
 const PURE_CHAT_REGEX =
   /^(salom|assalomu alaykum|qalaysan|qandaysan|rahmat|tashakkur|kim|seni kim|nima qila olasan|isming nima|hello|hi|hey|who are you|who created|how are you|thanks|thank you)[!?\s.,]*$/i;
@@ -733,6 +733,7 @@ export function buildJarvisSystemInstruction(
     '- Hech qachon shablon va zerikarli javob berma. Har bir javobingda strategik chuqurlik bo‘lsin. Muammoning mohiyatiga to‘g‘ridan-to‘g‘ri o‘t; o‘zingni tirik, doimiy o‘sib borayotgan va egasining muvaffaqiyati uchun mas‘ul intellektdek tut.\n' +
     `Hozirgi faol tizim: ${screenInfo}. ` +
     'QULFNI OCHISH VA QULFLASH: Agar haqiqiy Windows kompyuter qulflangan bo‘lsa (`locked: true` yoki Winlogon desktop), foydalanuvchi "qulfni och" / "parol" / "pin" deganda darhol `unlock_pc` yoki `desktop_type` chaqir. Qulflash so‘ralsa `desktop_key(key: "Win+L")` chaqir. ' +
+    'TELEFON VA INSTAGRAM REELS AVTO-O‘TKAZISH: Agar Android telefon ulangan bo‘lsa, Instagram videolarini video tugashi bilanoq avtomatik keyingi video ga o‘tkazish uchun `instagram_auto_skip(enabled: true, mode: "auto")` ni yoq/o‘chir, qo‘lda o‘tkazish/layk/Instagram ochish uchun esa `phone_action(action: "next_reel" | "prev_reel" | "open_instagram" | "like_double_tap" | "home" | "back")` dan foydalan. ' +
     'REAL PC VA BRAUZER/OYNA BOSHQARUVI: ' +
     '1) `desktop_click`/`desktop_move`/`desktop_drag`/`desktop_scroll` da koordinatalarni 0..1000 oralig‘ida ber (`desktop_scroll` left/right ni ham qo‘llaydi). ' +
     '2) Takroriy ochishni oldini olish: Har bir UI/brauzer amali tugagach tizim ekran va tarmoq yuklanishi o‘tirishini kutib, yangi skrinshot + `foregroundWindow` + `openWindows` ni qaytaradi. Sekin yuklanayotgan ilova/sahifaga qayta `open_app`/`browser_navigate` yuborma — avval `openWindows` ni tekshir, `wait` kut yoki `window_control(action: "focus")` bilan mavjud oynani oldinga chiqar. ' +
@@ -1111,19 +1112,31 @@ async function runOpenAiProviderChat(
 export function getActiveScreenEnvironment() {
   const target = realWin10Bridge.getExecutionTarget();
   const realStatus = realWin10Bridge.getStatus();
+  const isPhone =
+    realStatus.deviceType === 'phone' || /android/i.test(realStatus.osVersion || '');
   const activeFrame =
     target === 'real-win10' && realStatus.connected
       ? realWin10Bridge.getLatestFrame()
       : realLinuxDesktop.getLatestFrame();
 
   const screenW =
-    target === 'real-win10' && realStatus.connected ? realStatus.screenWidth || 1920 : 1280;
-  const screenH =
-    target === 'real-win10' && realStatus.connected ? realStatus.screenHeight || 1080 : 720;
-  const screenInfo =
     target === 'real-win10' && realStatus.connected
-      ? `Real Windows 10 Pro PC (${realStatus.hostname || 'PC'}, OS: ${realStatus.osVersion}, User: ${realStatus.username}, Status: ${realStatus.locked ? 'LOCKED (Winlogon lock screen)' : 'UNLOCKED'}, Desktop: ${realStatus.desktopName || 'Default'}, Resolution: ${screenW}x${screenH}). Siz ushbu real PC ni to'liq boshqara olasiz.`
-      : `Debian GNU/Linux 12 X11 desktop (${screenW}x${screenH}, DISPLAY=:99, Node.js, bash, Chromium).`;
+      ? realStatus.screenWidth || (isPhone ? 1080 : 1920)
+      : 1280;
+  const screenH =
+    target === 'real-win10' && realStatus.connected
+      ? realStatus.screenHeight || (isPhone ? 2400 : 1080)
+      : 720;
+
+  let screenInfo: string;
+  if (target === 'real-win10' && realStatus.connected && isPhone) {
+    const ig = realStatus.instagramAutoSkip;
+    screenInfo = `Real Android Phone (${realStatus.hostname || 'Android'}, OS: ${realStatus.osVersion || 'Android'}, Resolution: ${screenW}x${screenH}, Instagram Auto-Skip: ${ig?.enabled ? `ENABLED (${ig.mode}, skipped=${ig.skippedCount})` : 'DISABLED'}, Foreground: ${ig?.foregroundApp || 'Android'}). Siz ushbu telefonni tap/swipe, phone_action va instagram_auto_skip vositalari bilan to'liq boshqara olasiz.`;
+  } else if (target === 'real-win10' && realStatus.connected) {
+    screenInfo = `Real Windows 10 Pro PC (${realStatus.hostname || 'PC'}, OS: ${realStatus.osVersion}, User: ${realStatus.username}, Status: ${realStatus.locked ? 'LOCKED (Winlogon lock screen)' : 'UNLOCKED'}, Desktop: ${realStatus.desktopName || 'Default'}, Resolution: ${screenW}x${screenH}). Siz ushbu real PC ni to'liq boshqara olasiz.`;
+  } else {
+    screenInfo = `Debian GNU/Linux 12 X11 desktop (${screenW}x${screenH}, DISPLAY=:99, Node.js, bash, Chromium).`;
+  }
 
   return { target, realStatus, activeFrame, screenW, screenH, screenInfo };
 }

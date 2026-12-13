@@ -1,5 +1,20 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Eye, EyeOff, Lock, Unlock } from 'lucide-react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Heart,
+  Home,
+  Instagram,
+  Lock,
+  Play,
+  RotateCcw,
+  SkipBack,
+  SkipForward,
+  Square,
+  Unlock,
+} from 'lucide-react';
 import {
   isWinLockShortcut,
   mapClientPointToScreen,
@@ -16,6 +31,21 @@ import {
   RemoteScreenKeyboardBridge,
 } from './RemoteScreenKeyboardBridge.tsx';
 
+type PhoneActionType =
+  | 'next_reel'
+  | 'prev_reel'
+  | 'open_instagram'
+  | 'like_double_tap'
+  | 'home'
+  | 'back';
+
+interface InstagramAutoSkipPayload {
+  enabled?: boolean;
+  mode?: 'auto' | 'media_session' | 'visual' | 'timer';
+  fallbackIntervalSec?: number;
+  resetCounter?: boolean;
+}
+
 interface RealWin10ViewProps {
   status: RealAgentStatus;
   frame: RealAgentFrame | null;
@@ -25,6 +55,8 @@ interface RealWin10ViewProps {
   onTypeText: (text: string, enter: boolean) => void;
   onPressKey: (key: string) => void;
   onUnlockPc?: (payload: { pin?: string; wake?: boolean; sas?: boolean }) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  onPhoneAction?: (action: PhoneActionType) => void;
+  onInstagramAutoSkip?: (payload: InstagramAutoSkipPayload) => void;
   onOpenPcModal?: () => void;
 }
 
@@ -53,6 +85,8 @@ export function RealWin10View({
   onTypeText,
   onPressKey,
   onUnlockPc,
+  onPhoneAction,
+  onInstagramAutoSkip,
   onOpenPcModal,
 }: RealWin10ViewProps) {
   const lastWheelAt = useRef(0);
@@ -65,6 +99,11 @@ export function RealWin10View({
   const [manualUnlockBar, setManualUnlockBar] = useState(false);
   const [unlocking, setUnlocking] = useState(false);
   const [unlockStatus, setUnlockStatus] = useState<string | null>(null);
+  const [timerSec, setTimerSec] = useState<number>(
+    status.instagramAutoSkip?.fallbackIntervalSec && status.instagramAutoSkip.fallbackIntervalSec > 0
+      ? status.instagramAutoSkip.fallbackIntervalSec
+      : 12,
+  );
   const prevPortraitRef = useRef(false);
   const [boxSize, setBoxSize] = useState({ width: 1280, height: 720 });
 
@@ -95,13 +134,18 @@ export function RealWin10View({
     };
   }, []);
 
-  const screenW = status.screenWidth || frame?.width || 1920;
-  const screenH = status.screenHeight || frame?.height || 1080;
+  const isPhone = status.deviceType === 'phone' || /android/i.test(status.osVersion || '');
+  const screenW = status.screenWidth || frame?.width || (isPhone ? 1080 : 1920);
+  const screenH = status.screenHeight || frame?.height || (isPhone ? 2400 : 1080);
   const isLocked = Boolean(frame?.locked ?? status.locked);
   const isReconnecting = Boolean(status.reconnecting);
+  const igState = status.instagramAutoSkip;
+  const igEnabled = Boolean(igState?.enabled);
+  const igMode = igState?.mode || 'auto';
 
+  const effectiveAllowRotate = allowRotate && screenW >= screenH;
   const isPortrait = resolveKeyboardLockedPortrait(
-    allowRotate,
+    effectiveAllowRotate,
     boxSize.width,
     boxSize.height,
     keyboardFocused,
@@ -169,7 +213,7 @@ export function RealWin10View({
     }
   };
 
-  const shouldShowUnlockBar = isLocked || manualUnlockBar;
+  const shouldShowUnlockBar = !isPhone && (isLocked || manualUnlockBar);
 
   const handleUnlockSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -198,7 +242,7 @@ export function RealWin10View({
       ref={containerRef}
       tabIndex={0}
       onKeyDown={handleKeyDown}
-      aria-label="Real PC Screen"
+      aria-label={isPhone ? 'Real Phone Screen' : 'Real PC Screen'}
       data-locked={isLocked ? 'true' : 'false'}
       data-reconnecting={isReconnecting ? 'true' : 'false'}
       className="relative flex-1 min-h-0 w-full flex items-center justify-center bg-[#03060C] overflow-hidden focus:outline-none"
@@ -207,7 +251,7 @@ export function RealWin10View({
         <>
           <img
             src={`data:${frame.mimeType};base64,${frame.data}`}
-            alt="Connected real PC live stream"
+            alt={isPhone ? 'Connected Android phone live stream' : 'Connected real PC live stream'}
             draggable={false}
             decoding="sync"
             style={{
@@ -266,8 +310,166 @@ export function RealWin10View({
               className="absolute top-3 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#0F172A]/90 supports-[backdrop-filter]:bg-[#0F172A]/75 supports-[backdrop-filter]:backdrop-blur-xl border border-amber-300/35 text-xs font-medium text-amber-100 shadow-[0_6px_20px_rgba(0,0,0,0.5)]"
             >
               <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" aria-hidden="true" />
-              <span>{isReconnecting ? 'Aloqa tiklanmoqda...' : 'PC ulanishi kutilmoqda...'}</span>
+              <span>
+                {isReconnecting
+                  ? 'Aloqa tiklanmoqda...'
+                  : isPhone
+                    ? 'Telefon ulanishi kutilmoqda...'
+                    : 'PC ulanishi kutilmoqda...'}
+              </span>
             </div>
+          )}
+
+          {isPhone && status.connected && (
+            <>
+              {/* Top floating Instagram Reels Auto-Skip Bar */}
+              <div
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+                className="absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center justify-center gap-1.5 px-3 py-2 rounded-2xl bg-[#0B1220]/90 supports-[backdrop-filter]:bg-[#0B1220]/75 supports-[backdrop-filter]:backdrop-blur-2xl border border-pink-400/30 shadow-[0_10px_28px_rgba(0,0,0,0.55)] text-xs"
+              >
+                <button
+                  type="button"
+                  onClick={() =>
+                    onInstagramAutoSkip?.({
+                      enabled: !igEnabled,
+                      mode: igMode,
+                      fallbackIntervalSec: igMode === 'timer' ? timerSec : 0,
+                    })
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl border font-medium transition-all cursor-pointer ${
+                    igEnabled
+                      ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-100 shadow-[0_0_16px_rgba(52,211,153,0.3)]'
+                      : 'bg-white/10 border-white/20 text-white/85 hover:bg-white/15'
+                  }`}
+                >
+                  {igEnabled ? (
+                    <Square className="w-3 h-3 fill-current" strokeWidth={2} />
+                  ) : (
+                    <Play className="w-3 h-3 fill-current" strokeWidth={2} />
+                  )}
+                  <span>{igEnabled ? "Instagram Avto: YOQIQ" : "Instagram Avto-o'tkazish"}</span>
+                </button>
+
+                <select
+                  aria-label="Instagram avto-o'tkazish rejimi"
+                  value={igMode}
+                  onChange={(e) => {
+                    const nextMode = e.target.value as 'auto' | 'media_session' | 'visual' | 'timer';
+                    onInstagramAutoSkip?.({
+                      mode: nextMode,
+                      fallbackIntervalSec: nextMode === 'timer' ? timerSec : 0,
+                    });
+                  }}
+                  className="px-2 py-1 rounded-xl bg-black/50 border border-white/20 text-[11px] text-white focus:outline-none focus:border-cyan-300/60"
+                >
+                  <option value="auto">Avto (Aqlli)</option>
+                  <option value="media_session">MediaSession</option>
+                  <option value="visual">Vizual chiziq</option>
+                  <option value="timer">Taymer (sekund)</option>
+                </select>
+
+                {igMode === 'timer' && (
+                  <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xl bg-black/40 border border-white/15">
+                    <input
+                      type="number"
+                      min={3}
+                      max={120}
+                      value={timerSec}
+                      onChange={(e) => {
+                        const val = Math.max(3, Math.min(120, Number(e.target.value) || 12));
+                        setTimerSec(val);
+                        onInstagramAutoSkip?.({ mode: 'timer', fallbackIntervalSec: val });
+                      }}
+                      aria-label="Taymer soniyasi"
+                      className="w-11 bg-transparent text-center text-[11px] text-cyan-200 focus:outline-none"
+                    />
+                    <span className="text-[10px] text-white/60">sek</span>
+                  </div>
+                )}
+
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white/[0.06] border border-white/15 text-[11px] text-cyan-100 font-mono-tabular">
+                  <span>O‘tkazildi: {igState?.skippedCount ?? 0}</span>
+                  <button
+                    type="button"
+                    title="Hisoblagichni nolga tushirish"
+                    aria-label="Hisoblagichni nolga tushirish"
+                    onClick={() => onInstagramAutoSkip?.({ resetCounter: true })}
+                    className="ml-0.5 text-white/60 hover:text-white cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" strokeWidth={1.75} />
+                  </button>
+                </span>
+
+                {igState?.lastEvent && (
+                  <span className="hidden sm:inline text-[11px] text-white/65 max-w-[200px] truncate px-1">
+                    {igState.lastEvent}
+                  </span>
+                )}
+              </div>
+
+              {/* Bottom floating Android quick navigation + Reel controls */}
+              <div
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+                className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#0B1220]/90 supports-[backdrop-filter]:bg-[#0B1220]/75 supports-[backdrop-filter]:backdrop-blur-2xl border border-white/20 shadow-[0_8px_24px_rgba(0,0,0,0.6)]"
+              >
+                <button
+                  type="button"
+                  onClick={() => onPhoneAction?.('back')}
+                  title="Orqaga (Back)"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-[11px] text-white/90 cursor-pointer transition-colors"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span>Orqaga</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPhoneAction?.('home')}
+                  title="Uy ekrani (Home)"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-[11px] text-white/90 cursor-pointer transition-colors"
+                >
+                  <Home className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span>Uy</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPhoneAction?.('open_instagram')}
+                  title="Instagramni ochish"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-pink-500/25 hover:bg-pink-500/35 border border-pink-400/40 text-[11px] text-pink-100 cursor-pointer transition-colors"
+                >
+                  <Instagram className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span>Instagram</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPhoneAction?.('prev_reel')}
+                  title="Oldingi Reel"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-[11px] text-white/90 cursor-pointer transition-colors"
+                >
+                  <SkipBack className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span>Oldingi</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPhoneAction?.('next_reel')}
+                  title="Keyingi Reel ga o'tkazish"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-cyan-500/30 hover:bg-cyan-500/45 border border-cyan-300/45 text-[11px] font-medium text-cyan-50 cursor-pointer transition-colors"
+                >
+                  <span>Keyingi</span>
+                  <SkipForward className="w-3.5 h-3.5" strokeWidth={1.75} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPhoneAction?.('like_double_tap')}
+                  title="Ikki marta bosib layk qo'yish"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/40 text-[11px] text-rose-100 cursor-pointer transition-colors"
+                >
+                  <Heart className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  <span>Layk</span>
+                </button>
+              </div>
+            </>
           )}
 
           {shouldShowUnlockBar && (
@@ -327,39 +529,41 @@ export function RealWin10View({
             </form>
           )}
 
-          <div className="absolute bottom-3 right-14 z-20 flex items-center gap-1.5">
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setManualUnlockBar((prev) => !prev)}
-              aria-label="PIN kiritish panelini ochish/yopish"
-              title="PIN kiritish panelini ochish/yopish"
-              className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-full border text-[11px] font-medium transition-all duration-150 cursor-pointer ${
-                shouldShowUnlockBar
-                  ? 'bg-cyan-500/30 border-cyan-300/70 text-cyan-100 shadow-[0_0_16px_rgba(34,211,238,0.4)]'
-                  : 'bg-[#0F172A]/85 supports-[backdrop-filter]:bg-white/10 supports-[backdrop-filter]:backdrop-blur-xl border-white/25 text-white/85 hover:text-white hover:bg-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.45)]'
-              }`}
-            >
-              <Unlock className="w-3.5 h-3.5" strokeWidth={1.75} />
-              <span>PIN Panel</span>
-            </button>
+          {!isPhone && (
+            <div className="absolute bottom-3 right-14 z-20 flex items-center gap-1.5">
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setManualUnlockBar((prev) => !prev)}
+                aria-label="PIN kiritish panelini ochish/yopish"
+                title="PIN kiritish panelini ochish/yopish"
+                className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-full border text-[11px] font-medium transition-all duration-150 cursor-pointer ${
+                  shouldShowUnlockBar
+                    ? 'bg-cyan-500/30 border-cyan-300/70 text-cyan-100 shadow-[0_0_16px_rgba(34,211,238,0.4)]'
+                    : 'bg-[#0F172A]/85 supports-[backdrop-filter]:bg-white/10 supports-[backdrop-filter]:backdrop-blur-xl border-white/25 text-white/85 hover:text-white hover:bg-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.45)]'
+                }`}
+              >
+                <Unlock className="w-3.5 h-3.5" strokeWidth={1.75} />
+                <span>PIN Panel</span>
+              </button>
 
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => onPressKey('Win+L')}
-              aria-label="PC ni qulflash (Win+L)"
-              title="PC ni qulflash (Win+L)"
-              className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-full border text-[11px] font-medium transition-all duration-150 cursor-pointer ${
-                isLocked
-                  ? 'bg-cyan-500/30 border-cyan-300/70 text-cyan-100 shadow-[0_0_16px_rgba(34,211,238,0.4)]'
-                  : 'bg-[#0F172A]/85 supports-[backdrop-filter]:bg-white/10 supports-[backdrop-filter]:backdrop-blur-xl border-white/25 text-white/85 hover:text-white hover:bg-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.45)]'
-              }`}
-            >
-              <Lock className="w-3.5 h-3.5" strokeWidth={1.75} />
-              <span>Win+L</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onPressKey('Win+L')}
+                aria-label="PC ni qulflash (Win+L)"
+                title="PC ni qulflash (Win+L)"
+                className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-full border text-[11px] font-medium transition-all duration-150 cursor-pointer ${
+                  isLocked
+                    ? 'bg-cyan-500/30 border-cyan-300/70 text-cyan-100 shadow-[0_0_16px_rgba(34,211,238,0.4)]'
+                    : 'bg-[#0F172A]/85 supports-[backdrop-filter]:bg-white/10 supports-[backdrop-filter]:backdrop-blur-xl border-white/25 text-white/85 hover:text-white hover:bg-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.45)]'
+                }`}
+              >
+                <Lock className="w-3.5 h-3.5" strokeWidth={1.75} />
+                <span>Win+L</span>
+              </button>
+            </div>
+          )}
 
           <RemoteScreenKeyboardBridge
             inputRef={mobileInputRef}
@@ -377,10 +581,10 @@ export function RealWin10View({
       ) : (
         <div className="text-center space-y-3 p-6 max-w-md">
           <div className="text-sm font-medium text-slate-100">
-            Haqiqiy PC ekrani kutilmoqda...
+            Telefon yoki haqiqiy kompyuter ekrani kutilmoqda...
           </div>
           <p className="text-xs text-slate-400 leading-relaxed">
-            Windows kompyuteringizda JarvisPcAgent.exe yoki real-pc-agent.py ishga tushirilgach, jonli ekran shu yerda ochiladi va Win+L qulfidan keyin ham aloqa uzilmaydi.
+            Android telefoningizda (Termux / ADB) <span className="font-mono text-cyan-200">jarvis-phone-agent.sh</span> ni yoki Windows / Kali Linux kompyuteringizda agentni ishga tushiring — jonli ekran shu yerda ochiladi.
           </p>
           {onOpenPcModal && (
             <button
@@ -388,7 +592,8 @@ export function RealWin10View({
               onClick={onOpenPcModal}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-300/45 text-cyan-100 transition-colors cursor-pointer"
             >
-              PC Agent O'rnatish
+              <span>Telefon / PC Ulash</span>
+              <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.75} />
             </button>
           )}
         </div>

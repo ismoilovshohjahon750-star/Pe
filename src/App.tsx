@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { Cpu, LogOut, Plug, Settings, User } from 'lucide-react';
+import { Cpu, LogOut, Plug, Settings, Smartphone, User } from 'lucide-react';
 import { LIQUID_PILL_BTN } from './components/liquidGlass.ts';
 import { SiteAuthGate, type AuthSuccessPayload } from './components/SiteAuthGate.tsx';
 import { VpsCockpit } from './components/VpsCockpit.tsx';
@@ -378,7 +378,12 @@ export default function App() {
       return;
     }
     const actionType = String(payload.type || '');
-    if (actionType.startsWith('user:linux_') || actionType.startsWith('user:real_')) {
+    if (
+      actionType.startsWith('user:linux_') ||
+      actionType.startsWith('user:real_') ||
+      actionType.startsWith('user:phone_') ||
+      actionType === 'user:instagram_auto_skip'
+    ) {
       void authFetch('/api/desktop/input', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -583,6 +588,21 @@ export default function App() {
               <span className="relative z-10">J.A.R.V.I.S.</span>
             </button>
 
+            <button type="button" onClick={() => setPcModalOpen(true)} className={LIQUID_PILL_BTN}>
+              {realAgentStatus.connected ? (
+                <span className="w-2 h-2 rounded-full bg-emerald-400 relative z-10" aria-hidden="true" />
+              ) : (
+                <Smartphone className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
+              )}
+              <span className="relative z-10">
+                {realAgentStatus.connected
+                  ? realAgentStatus.deviceType === 'phone'
+                    ? 'Telefon'
+                    : 'Real PC'
+                  : 'Telefon / PC'}
+              </span>
+            </button>
+
             <button type="button" onClick={() => setMcpModalOpen(true)} className={LIQUID_PILL_BTN}>
               <Plug className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
               <span className="relative z-10">MCP Ulash</span>
@@ -637,6 +657,12 @@ export default function App() {
                 sendWs({ type: 'user:real_key', key })
               }
               onUnlockPc={(payload) => unlockRealPc(payload)}
+              onPhoneAction={(action) =>
+                sendWs({ type: 'user:phone_action', action })
+              }
+              onInstagramAutoSkip={(payload) =>
+                sendWs({ type: 'user:instagram_auto_skip', ...payload })
+              }
               onOpenPcModal={() => setPcModalOpen(true)}
             />
           </Suspense>

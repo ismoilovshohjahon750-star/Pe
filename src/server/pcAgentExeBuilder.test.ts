@@ -5,6 +5,8 @@ import {
   buildExeBuilderBatchScript,
 } from './pcAgentExeBuilder.ts';
 import { buildKaliLinuxSetupScript } from './kaliAgentScript.ts';
+import { buildPhoneAgentPython } from './phoneAgentPython.ts';
+import { buildPhoneSetupScript } from './phoneAgentScript.ts';
 import { buildPythonPcAgent } from './pcAgentPython.ts';
 
 test('buildCSharpPcAgentSource produces C# 5 compatible service+session agent with Winlogon capture and SendInput unlock', () => {
@@ -100,6 +102,31 @@ test('buildKaliLinuxSetupScript generates PEP 668 safe bash installer with X11 t
   assert.ok(sh.includes('wmctrl'));
   assert.ok(sh.includes('jarvis-kali-agent.service'));
   assert.ok(sh.includes('--service'));
+  assert.ok(sh.includes('--background'));
+  assert.ok(sh.includes('--stop'));
+});
+
+test('buildPhoneAgentPython includes ADB streaming, phone actions, and 3-signal Instagram Reels auto-skip', () => {
+  const py = buildPhoneAgentPython('wss://example.com/agent-ws', 'tok999');
+  assert.ok(py.includes('wss://example.com/agent-ws?token=tok999'));
+  assert.ok(py.includes('"deviceType": "phone"'));
+  assert.ok(py.includes('instagram_watcher'));
+  assert.ok(py.includes('instagram_auto_skip'));
+  assert.ok(py.includes('phone_action'));
+  assert.ok(py.includes('_parse_instagram_media_session'));
+  assert.ok(py.includes('_estimate_bottom_seekbar_progress'));
+  assert.ok(py.includes('com.instagram.android'));
+  assert.ok(py.includes('agent:instagram_status'));
+  assert.ok(py.includes('screencap'));
+});
+
+test('buildPhoneSetupScript supports Termux and Linux ADB setup with background and stop flags', () => {
+  const sh = buildPhoneSetupScript('https://example.com/');
+  assert.ok(sh.startsWith('#!/usr/bin/env bash'));
+  assert.ok(sh.includes('https://example.com/api/real-phone-agent.py'));
+  assert.ok(sh.includes('/data/data/com.termux'));
+  assert.ok(sh.includes('android-tools'));
+  assert.ok(sh.includes('ADB_TARGET'));
   assert.ok(sh.includes('--background'));
   assert.ok(sh.includes('--stop'));
 });

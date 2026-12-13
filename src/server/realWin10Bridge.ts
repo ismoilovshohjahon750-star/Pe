@@ -108,17 +108,35 @@ class RealWin10Bridge {
       try {
         const msg = JSON.parse(String(raw)) as Record<string, unknown>;
         if (msg.type === 'agent:hello') {
+          const devType = msg.deviceType === 'phone' ? 'phone' : 'pc';
           this.status = {
             ...this.status,
             connected: true,
             reconnecting: false,
-            hostname: String(msg.hostname || 'WIN10-PRO'),
-            osVersion: String(msg.osVersion || 'Microsoft Windows 10 Pro'),
+            deviceType: devType,
+            hostname: String(msg.hostname || (devType === 'phone' ? 'Android Phone' : 'WIN10-PRO')),
+            osVersion: String(msg.osVersion || (devType === 'phone' ? 'Android' : 'Microsoft Windows 10 Pro')),
             username: String(msg.username || 'User'),
-            screenWidth: Number(msg.screenWidth || 1920),
-            screenHeight: Number(msg.screenHeight || 1080),
+            screenWidth: Number(msg.screenWidth || (devType === 'phone' ? 1080 : 1920)),
+            screenHeight: Number(msg.screenHeight || (devType === 'phone' ? 2400 : 1080)),
+            instagramAutoSkip:
+              msg.instagramAutoSkip && typeof msg.instagramAutoSkip === 'object'
+                ? (msg.instagramAutoSkip as RealAgentStatus['instagramAutoSkip'])
+                : this.status.instagramAutoSkip,
           };
           this.emitStatus();
+        } else if (msg.type === 'agent:instagram_status') {
+          const ig = msg.instagramAutoSkip && typeof msg.instagramAutoSkip === 'object'
+            ? (msg.instagramAutoSkip as RealAgentStatus['instagramAutoSkip'])
+            : (msg.state as RealAgentStatus['instagramAutoSkip']);
+          if (ig) {
+            this.status = {
+              ...this.status,
+              deviceType: 'phone',
+              instagramAutoSkip: ig,
+            };
+            this.emitStatus();
+          }
         } else if (msg.type === 'agent:frame') {
           const now = Date.now();
           this.frameTimes = [...this.frameTimes.filter((t) => now - t < 2000), now];

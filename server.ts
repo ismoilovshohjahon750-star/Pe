@@ -24,6 +24,8 @@ import {
   buildExeBuilderBatchScript,
 } from './src/server/pcAgentExeBuilder.ts';
 import { buildKaliLinuxSetupScript } from './src/server/kaliAgentScript.ts';
+import { buildPhoneAgentPython } from './src/server/phoneAgentPython.ts';
+import { buildPhoneSetupScript } from './src/server/phoneAgentScript.ts';
 import { buildPythonPcAgent } from './src/server/pcAgentPython.ts';
 import { buildWindows10AgentPs1 } from './src/server/win10AgentScript.ts';
 import { sharedKeyPool } from './src/server/aiProviders.ts';
@@ -100,6 +102,8 @@ const PUBLIC_API_PATHS = new Set<string>([
   '/api/real-pc-agent.cs',
   '/api/real-pc-agent-builder.bat',
   '/api/kali-agent.sh',
+  '/api/real-phone-agent.py',
+  '/api/phone-agent.sh',
 ]);
 
 async function startServer() {
@@ -458,6 +462,31 @@ async function startServer() {
           }
           res.status(400).json({ ok: false, error: 'Real Windows PC ulangan emas.' });
           return;
+        case 'user:phone_action':
+          if (realWin10Bridge.getStatus().connected) {
+            const out = await realWin10Bridge.executeOnAgent('phone_action', {
+              action: String(msg.action ?? 'next_reel'),
+            });
+            res.json({ ok: true, result: out });
+            return;
+          }
+          res.status(400).json({ ok: false, error: 'Telefon ulangan emas.' });
+          return;
+        case 'user:instagram_auto_skip':
+          if (realWin10Bridge.getStatus().connected) {
+            const out = await realWin10Bridge.executeOnAgent('instagram_auto_skip', {
+              ...(typeof msg.enabled === 'boolean' ? { enabled: msg.enabled } : {}),
+              ...(typeof msg.mode === 'string' ? { mode: msg.mode } : {}),
+              ...(msg.fallbackIntervalSec !== undefined
+                ? { fallbackIntervalSec: Number(msg.fallbackIntervalSec) }
+                : {}),
+              ...(msg.resetCounter ? { resetCounter: true } : {}),
+            });
+            res.json({ ok: true, result: out });
+            return;
+          }
+          res.status(400).json({ ok: false, error: 'Telefon ulangan emas.' });
+          return;
         default:
           res.status(400).json({ ok: false, error: 'Unsupported input action' });
           return;
@@ -541,6 +570,36 @@ async function startServer() {
     const sh = buildKaliLinuxSetupScript(`${httpProto}://${host}`);
     res.setHeader('Content-Type', 'text/x-shellscript; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="jarvis-kali-agent.sh"');
+    res.send(sh);
+  });
+
+  app.get('/api/real-phone-agent.py', (req, res) => {
+    realWin10Bridge.allowReconnect();
+    const fwdProto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const proto = fwdProto === 'https' || req.protocol === 'https' ? 'wss' : 'ws';
+    const host = req.headers.host || `localhost:${PORT}`;
+    const state = desktopStore.getState();
+    const token = state.authEnabled ? desktopStore.getAuthToken() : null;
+    const script = buildPhoneAgentPython(`${proto}://${host}/agent-ws`, token);
+    res.setHeader('Content-Type', 'text/x-python; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="real-phone-agent.py"');
+    res.send(script);
+  });
+
+  app.get('/api/phone-agent.sh', (req, res) => {
+    realWin10Bridge.allowReconnect();
+    const fwdProto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const httpProto = fwdProto === 'https' || req.protocol === 'https' ? 'https' : 'http';
+    const host = req.headers.host || `localhost:${PORT}`;
+    const sh = buildPhoneSetupScript(`${httpProto}://${host}`);
+    res.setHeader('Content-Type', 'text/x-shellscript; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="jarvis-phone-agent.sh"');
     res.send(sh);
   });
 
@@ -1446,6 +1505,25 @@ async function startServer() {
                 await realWin10Bridge.executeOnAgent('unlock_pc', {
                   pin: typeof msg.pin === 'string' ? msg.pin : '',
                   wake: msg.wake !== false,
+                });
+              }
+              break;
+            case 'user:phone_action':
+              if (realWin10Bridge.getStatus().connected) {
+                await realWin10Bridge.executeOnAgent('phone_action', {
+                  action: String(msg.action ?? 'next_reel'),
+                });
+              }
+              break;
+            case 'user:instagram_auto_skip':
+              if (realWin10Bridge.getStatus().connected) {
+                await realWin10Bridge.executeOnAgent('instagram_auto_skip', {
+                  ...(typeof msg.enabled === 'boolean' ? { enabled: msg.enabled } : {}),
+                  ...(typeof msg.mode === 'string' ? { mode: msg.mode } : {}),
+                  ...(msg.fallbackIntervalSec !== undefined
+                    ? { fallbackIntervalSec: Number(msg.fallbackIntervalSec) }
+                    : {}),
+                  ...(msg.resetCounter ? { resetCounter: true } : {}),
                 });
               }
               break;

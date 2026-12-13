@@ -1,8 +1,20 @@
 export type ExecutionTarget = 'linux' | 'sandbox' | 'real-win10';
 
+export interface InstagramAutoSkipState {
+  enabled: boolean;
+  mode: 'auto' | 'media_session' | 'visual' | 'timer';
+  skippedCount: number;
+  foregroundApp: string | null;
+  isInstagramActive: boolean;
+  lastEvent: string | null;
+  lastSkipAt: number | null;
+  fallbackIntervalSec: number;
+}
+
 export interface RealAgentStatus {
   connected: boolean;
   reconnecting?: boolean;
+  deviceType?: 'pc' | 'phone';
   locked?: boolean;
   desktopName?: string | null;
   hostname: string | null;
@@ -13,6 +25,7 @@ export interface RealAgentStatus {
   connectedAt: string | null;
   lastFrameAt: number | null;
   fps: number;
+  instagramAutoSkip?: InstagramAutoSkipState;
 }
 
 export interface RemoteScreenRegion {
@@ -125,6 +138,8 @@ export function resolveMcpExecutionMode(
     'clipboard_set',
     'wait',
     'unlock_pc',
+    'instagram_auto_skip',
+    'phone_action',
   ]);
 
   const linuxCapableTools = new Set([
