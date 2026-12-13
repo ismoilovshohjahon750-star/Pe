@@ -79,6 +79,28 @@ def _adb_base() -> list[str]:
     return [adb]
 
 
+def _find_rish_binary() -> str | None:
+    found = shutil.which("rish")
+    if found:
+        return found
+    for candidate in (
+        os.path.expanduser("~/rish"),
+        os.path.expanduser("~/.local/bin/rish"),
+        os.path.expanduser("~/shizuku/rish"),
+        "/data/data/com.termux/files/usr/bin/rish",
+    ):
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def _rish_env() -> dict[str, str]:
+    env = dict(os.environ)
+    if not env.get("RISH_APPLICATION_ID"):
+        env["RISH_APPLICATION_ID"] = "com.termux"
+    return env
+
+
 def _ensure_adb_device() -> str | None:
     global _ADB_SERIAL
     if not _probe_adb_binary():
@@ -100,6 +122,16 @@ def _ensure_adb_device() -> str | None:
             parts = line.strip().split()
             if len(parts) >= 2 and parts[1] == "device":
                 ready.append(parts[0])
+        if not ready and not target:
+            try:
+                subprocess.run([adb, "connect", "127.0.0.1:5555"], capture_output=True, text=True, timeout=2.5)
+                proc2 = subprocess.run([adb, "devices"], capture_output=True, text=True, timeout=3)
+                for line in (proc2.stdout or "").splitlines()[1:]:
+                    parts = line.strip().split()
+                    if len(parts) >= 2 and parts[1] == "device":
+                        ready.append(parts[0])
+            except Exception:
+                pass
         if _ADB_SERIAL and _ADB_SERIAL in ready:
             return _ADB_SERIAL
         if ready:
@@ -111,11 +143,12 @@ def _ensure_adb_device() -> str | None:
 
 
 def _can_run_privileged(bin_name: str) -> bool:
-    path = shutil.which(bin_name)
+    path = _find_rish_binary() if bin_name == "rish" else shutil.which(bin_name)
     if not path:
         return False
     try:
-        proc = subprocess.run([path, "-c", "id"], capture_output=True, text=True, timeout=2.5)
+        args = ["sh", path, "-c", "id"] if (bin_name == "rish" and not os.access(path, os.X_OK)) else [path, "-c", "id"]
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=2.5, env=_rish_env() if bin_name == "rish" else None)
         if proc.returncode == 0 and ("uid=0" in (proc.stdout or "") or bin_name == "rish"):
             return True
     except Exception:
@@ -161,7 +194,9 @@ def _shell_exec(cmd: str, timeout: float = 5.0) -> str:
         elif backend == "su":
             proc = subprocess.run(["su", "-c", cmd], capture_output=True, text=True, timeout=timeout)
         elif backend == "rish":
-            proc = subprocess.run(["rish", "-c", cmd], capture_output=True, text=True, timeout=timeout)
+            rish_bin = _find_rish_binary() or "rish"
+            args = ["sh", rish_bin, "-c", cmd] if not os.access(rish_bin, os.X_OK) else [rish_bin, "-c", cmd]
+            proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=_rish_env())
         else:
             proc = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
         return (proc.stdout or "").strip()
@@ -177,12 +212,16 @@ def _screencap_png_bytes(timeout: float = 4.5) -> bytes:
         elif backend == "su":
             proc = subprocess.run(["su", "-c", "screencap -p"], capture_output=True, timeout=timeout)
         elif backend == "rish":
-            proc = subprocess.run(["rish", "-c", "screencap -p"], capture_output=True, timeout=timeout)
+            rish_bin = _find_rish_binary() or "rish"
+            args = ["sh", rish_bin, "-c", "screencap -p"] if not os.access(rish_bin, os.X_OK) else [rish_bin, "-c", "screencap -p"]
+            proc = subprocess.run(args, capture_output=True, timeout=timeout, env=_rish_env())
         else:
             return b""
         if proc.returncode != 0:
             return b""
-        return proc.stdout or b""
+        raw = proc.stdout or b""
+        idx = raw.find(b"\\x89PNG")
+        return raw[idx:] if idx >= 0 else b""
     except Exception:
         return b""
 

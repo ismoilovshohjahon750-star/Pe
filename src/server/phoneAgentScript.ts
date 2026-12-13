@@ -176,9 +176,21 @@ if [ "$ADB_AVAILABLE" -eq 1 ]; then
 
   READY_DEVICES="$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1}' || true)"
   if [ -z "$READY_DEVICES" ]; then
+    # Auto-probe local TCP/IP ADB (e.g. opened via Shizuku 'adb tcpip 5555')
+    adb connect 127.0.0.1:5555 >/dev/null 2>&1 || true
+    if command -v tailscale >/dev/null 2>&1; then
+      TS_IP="$(tailscale ip -4 2>/dev/null | head -n 1 || true)"
+      if [ -n "$TS_IP" ]; then
+        adb connect "\${TS_IP}:5555" >/dev/null 2>&1 || true
+      fi
+    fi
+    READY_DEVICES="$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1}' || true)"
+  fi
+
+  if [ -z "$READY_DEVICES" ]; then
     warn "Ulangan ADB qurilma topilmadi (adb devices bo'sh)."
-    if [ "$IS_TERMUX" -eq 1 ] && [ -t 0 ]; then
-      printf "Wireless Debugging IP:PORT kiriting (yoki ADB-siz rejimga o'tish uchun Enter bosing): "
+    if [ -t 0 ]; then
+      printf "ADB IP:PORT kiriting (masalan 100.x.x.x:5555, 192.168.1.10:37193 yoki ADB-siz rejim uchun Enter): "
       read -r -t 10 INPUT_TARGET || true
       echo ""
       if [ -n "\${INPUT_TARGET:-}" ]; then
@@ -191,6 +203,8 @@ if [ "$ADB_AVAILABLE" -eq 1 ]; then
       export JARVIS_NO_ADB=1
       log "ADB ulanmadi — avtomatik ravishda ADB-siz rejim (JARVIS_NO_ADB=1) faollashtirildi!"
     fi
+  else
+    log "ADB qurilma ulandi: $READY_DEVICES"
   fi
 else
   export JARVIS_NO_ADB=1

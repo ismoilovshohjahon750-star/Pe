@@ -391,8 +391,8 @@ export function PcConnectModal({
                     value={adbTargetInput}
                     disabled={noAdbChecked}
                     onChange={(e) => setAdbTargetInput(e.target.value)}
-                    placeholder="Wireless ADB IP:PORT (masalan 192.168.1.10:37193, ixtiyoriy)"
-                    aria-label="Wireless ADB IP va Port"
+                    placeholder="ADB IP:PORT (100.x.x.x:5555 Tailscale, 127.0.0.1:5555, 192.168.1.10:37193)"
+                    aria-label="Wireless yoki Tailscale ADB IP va Port"
                     className={`${LIQUID_INPUT} disabled:opacity-45`}
                   />
                   <button
