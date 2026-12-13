@@ -62,11 +62,30 @@ fi
 if [ "$IS_TERMUX" -eq 1 ]; then
   log "Termux (Android) muhiti aniqlandi. Kerakli paketlar tekshirilmoqda..."
   NEED_PKG=0
+  NEED_UPGRADE=0
   command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1 || NEED_PKG=1
-  command -v adb >/dev/null 2>&1 || NEED_PKG=1
+  if ! command -v adb >/dev/null 2>&1; then
+    NEED_PKG=1
+  elif ! adb version >/dev/null 2>&1; then
+    warn "Termux 'adb' kutubxonasida moslik xatoligi (libc++/openssl) aniqlandi — yangilanmoqda..."
+    NEED_UPGRADE=1
+  fi
+  if command -v curl >/dev/null 2>&1 && ! curl --version >/dev/null 2>&1; then
+    warn "Termux 'curl' kutubxonasi eskirgan (openssl mos emas) — yangilanmoqda..."
+    NEED_UPGRADE=1
+  fi
+  if [ "$NEED_UPGRADE" -eq 1 ]; then
+    pkg update -y
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" || pkg upgrade -y
+    NEED_PKG=1
+  fi
   if [ "$NEED_PKG" -eq 1 ]; then
     pkg update -y
-    pkg install -y python android-tools libjpeg-turbo zlib
+    pkg install -y libc++ openssl python android-tools libjpeg-turbo zlib
+  fi
+  if ! adb version >/dev/null 2>&1; then
+    warn "ADB ishga tushmadi! Termuxda 'pkg upgrade -y' bajaring. Agar Play Store'dan eski Termux o'rnatilgan bo'lsa, GitHub/F-Droid'dagi yangi Termux'ni o'rnating."
+    exit 1
   fi
   PY_BIN="$(command -v python3 || command -v python)"
 else
@@ -136,7 +155,7 @@ if [ -n "\${ADB_TARGET:-}" ]; then
   adb connect "\${ADB_TARGET}" || true
 fi
 
-READY_DEVICES="$(adb devices | awk 'NR>1 && $2=="device" {print $1}')"
+READY_DEVICES="$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1}' || true)"
 if [ -z "$READY_DEVICES" ]; then
   warn "Hozircha ulangan Android qurilma topilmadi (adb devices bo'sh)."
   if [ "$IS_TERMUX" -eq 1 ] && [ -t 0 ]; then

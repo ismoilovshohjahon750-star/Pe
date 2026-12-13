@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
   Download,
+  Globe,
   Instagram,
+  Loader2,
   Monitor,
   Smartphone,
   Terminal,
@@ -12,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { ExecutionTarget, RealAgentStatus } from '../desktop/bridge.ts';
 import { copyTextCrossBrowser } from '../utils/clipboard.ts';
+import { authFetch } from '../utils/siteAuthClient.ts';
 import {
   LIQUID_CARD,
   LIQUID_ICON_BTN,
@@ -42,19 +45,69 @@ export function PcConnectModal({
 }: PcConnectModalProps) {
   const isPhoneConnected =
     status.deviceType === 'phone' || /android/i.test(status.osVersion || '');
-  const [activeTab, setActiveTab] = useState<DeviceTab>(
-    isPhoneConnected ? 'phone' : 'phone',
-  );
+  const [activeTab, setActiveTab] = useState<DeviceTab>('phone');
   const [copiedStep, setCopiedStep] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [tunnelUrl, setTunnelUrl] = useState<string | null>(null);
+  const [startingTunnel, setStartingTunnel] = useState(false);
+  const [tunnelError, setTunnelError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    authFetch('/api/vps/tunnel', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { running?: boolean; tunnelUrl?: string | null } | null) => {
+        if (!active || !data) return;
+        if (data.running && data.tunnelUrl && data.tunnelUrl.includes('trycloudflare.com')) {
+          setTunnelUrl(data.tunnelUrl.replace(/\/+$/, ''));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [open]);
 
   if (!open) return null;
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
-  const phoneTermuxCommand = `(curl -fsSL "${origin}/api/phone-agent.sh" -o ~/jarvis-phone-agent.sh 2>/dev/null || python3 -c "import os,urllib.request; urllib.request.urlretrieve('${origin}/api/phone-agent.sh',os.path.expanduser('~/jarvis-phone-agent.sh'))" || python -c "import os,urllib.request; urllib.request.urlretrieve('${origin}/api/phone-agent.sh',os.path.expanduser('~/jarvis-phone-agent.sh'))") && chmod +x ~/jarvis-phone-agent.sh && ~/jarvis-phone-agent.sh`;
+  const browserOrigin =
+    typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
+  const isIapPreviewHost =
+    typeof window !== 'undefined' && /\.run\.app$/i.test(window.location.hostname);
+  const hasPublicTunnel = Boolean(tunnelUrl && tunnelUrl.includes('trycloudflare.com'));
+  const origin = isIapPreviewHost && hasPublicTunnel ? tunnelUrl! : browserOrigin;
+
+  const startQuickTunnel = async () => {
+    if (startingTunnel) return;
+    setStartingTunnel(true);
+    setTunnelError(null);
+    try {
+      const res = await authFetch('/api/vps/tunnel/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ port: 3000 }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        tunnelUrl?: string | null;
+        error?: string | null;
+      };
+      if (data.tunnelUrl && data.tunnelUrl.includes('trycloudflare.com')) {
+        setTunnelUrl(data.tunnelUrl.replace(/\/+$/, ''));
+      } else {
+        setTunnelError(data.error || 'trycloudflare.com tunnelini ochib bo‘lmadi.');
+      }
+    } catch {
+      setTunnelError('Tunnel ochishda tarmoq xatoligi.');
+    } finally {
+      setStartingTunnel(false);
+    }
+  };
+
+  const phoneTermuxCommand = `(curl -fsSL "${origin}/api/phone-agent.sh" -o ~/jarvis-phone-agent.sh 2>/dev/null || python3 -c "import os,urllib.request; urllib.request.urlretrieve('${origin}/api/phone-agent.sh',os.path.expanduser('~/jarvis-phone-agent.sh'))" || python -c "import os,urllib.request; urllib.request.urlretrieve('${origin}/api/phone-agent.sh',os.path.expanduser('~/jarvis-phone-agent.sh'))") && head -n 1 ~/jarvis-phone-agent.sh | grep -q '^#!' && chmod +x ~/jarvis-phone-agent.sh && ~/jarvis-phone-agent.sh || echo "XATO: Public URL emas (HTML qaytdi). Cloudflare Tunnel (trycloudflare.com) ni yoqing!"`;
   const phoneWirelessCommand = `ADB_TARGET=127.0.0.1:PORT ~/jarvis-phone-agent.sh`;
   const exeBuildCommand = `cd $HOME; curl.exe -sL "${origin}/api/real-pc-agent-builder.bat" -o JarvisPcAgent-Setup.bat; .\\JarvisPcAgent-Setup.bat`;
-  const kaliRunCommand = `curl -sL "${origin}/api/kali-agent.sh" -o ~/jarvis-kali-agent.sh && chmod +x ~/jarvis-kali-agent.sh && ~/jarvis-kali-agent.sh`;
+  const kaliRunCommand = `curl -fsSL "${origin}/api/kali-agent.sh" -o ~/jarvis-kali-agent.sh && head -n 1 ~/jarvis-kali-agent.sh | grep -q '^#!' && chmod +x ~/jarvis-kali-agent.sh && ~/jarvis-kali-agent.sh || echo "XATO: Cloudflare Tunnel (trycloudflare.com) ni yoqing!"`;
   const kaliServiceCommand = `~/jarvis-kali-agent.sh --service`;
   const pipCommand = 'pip install mss pillow pyautogui websockets';
   const pyRunCommand = `cd $HOME; python -c "import urllib.request,runpy; urllib.request.urlretrieve('${origin}/api/real-pc-agent.py','real-pc-agent.py'); runpy.run_path('real-pc-agent.py',run_name='__main__')"`;
@@ -182,6 +235,51 @@ export function PcConnectModal({
               </div>
             )}
           </div>
+
+          {isIapPreviewHost && (
+            <div
+              className={`rounded-2xl border p-3.5 flex flex-wrap items-center justify-between gap-3 ${
+                hasPublicTunnel
+                  ? 'bg-emerald-500/10 border-emerald-400/35 text-emerald-100'
+                  : 'bg-amber-500/15 border-amber-400/40 text-amber-100'
+              }`}
+            >
+              <div className="space-y-0.5 max-w-md">
+                <div className="font-semibold flex items-center gap-1.5">
+                  <Globe className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                  <span>
+                    {hasPublicTunnel
+                      ? `Ochiq Tunnel faol: ${tunnelUrl}`
+                      : 'Telefon / tashqi PC uchun ochiq tunnel (trycloudflare.com) kerak'}
+                  </span>
+                </div>
+                <div className="text-[11px] opacity-85 leading-relaxed">
+                  {hasPublicTunnel
+                    ? 'Pastdagi buyruqlar avtomatik ravishda ochiq Cloudflare Tunnel manziliga yo‘naltirildi.'
+                    : 'AI Studio preview (*.run.app) Google login talab qiladi va skript o‘rniga <!doctype html> qaytaradi. Avval Quick Tunnel ni yoqing:'}
+                </div>
+                {tunnelError && <div className="text-[11px] text-rose-200">{tunnelError}</div>}
+              </div>
+
+              {!hasPublicTunnel && (
+                <button
+                  type="button"
+                  disabled={startingTunnel}
+                  onClick={() => void startQuickTunnel()}
+                  className={`${LIQUID_PILL_BTN} bg-amber-500/25 border-amber-300/60 text-white`}
+                >
+                  {startingTunnel ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin relative z-10" strokeWidth={1.75} />
+                  ) : (
+                    <Globe className="w-3.5 h-3.5 relative z-10" strokeWidth={1.75} />
+                  )}
+                  <span className="relative z-10">
+                    {startingTunnel ? 'Ochilmoqda...' : 'Quick Tunnel Ochish'}
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Tabs */}
           <div className="grid grid-cols-3 gap-2">

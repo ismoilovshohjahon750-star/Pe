@@ -497,17 +497,33 @@ async function startServer() {
     }
   });
 
-  app.get('/api/real-win10-agent.ps1', (req, res) => {
-    realWin10Bridge.allowReconnect();
+  const getRequestOriginInfo = (req: express.Request) => {
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || `localhost:${PORT}`)
+      .split(',')[0]
+      .trim();
     const fwdProto = String(req.headers['x-forwarded-proto'] || '')
       .split(',')[0]
       .trim()
       .toLowerCase();
-    const proto = fwdProto === 'https' || req.protocol === 'https' ? 'wss' : 'ws';
-    const host = req.headers.host || `localhost:${PORT}`;
+    const cfVisitor = String(req.headers['cf-visitor'] || '').toLowerCase();
+    const isHttps =
+      fwdProto === 'https' ||
+      req.protocol === 'https' ||
+      cfVisitor.includes('https') ||
+      /\.(trycloudflare\.com|up\.railway\.app|run\.app)(:\d+)?$/i.test(host);
+    return {
+      host,
+      httpProto: isHttps ? 'https' : 'http',
+      wsProto: isHttps ? 'wss' : 'ws',
+    };
+  };
+
+  app.get('/api/real-win10-agent.ps1', (req, res) => {
+    realWin10Bridge.allowReconnect();
+    const { host, wsProto } = getRequestOriginInfo(req);
     const state = desktopStore.getState();
     const token = state.authEnabled ? desktopStore.getAuthToken() : null;
-    const script = buildWindows10AgentPs1(`${proto}://${host}/agent-ws`, token);
+    const script = buildWindows10AgentPs1(`${wsProto}://${host}/agent-ws`, token);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Content-Disposition', 'inline; filename="win10-claude-agent.ps1"');
     res.send(script);
@@ -515,15 +531,10 @@ async function startServer() {
 
   app.get('/api/real-pc-agent.py', (req, res) => {
     realWin10Bridge.allowReconnect();
-    const fwdProto = String(req.headers['x-forwarded-proto'] || '')
-      .split(',')[0]
-      .trim()
-      .toLowerCase();
-    const proto = fwdProto === 'https' || req.protocol === 'https' ? 'wss' : 'ws';
-    const host = req.headers.host || `localhost:${PORT}`;
+    const { host, wsProto } = getRequestOriginInfo(req);
     const state = desktopStore.getState();
     const token = state.authEnabled ? desktopStore.getAuthToken() : null;
-    const script = buildPythonPcAgent(`${proto}://${host}/agent-ws`, token);
+    const script = buildPythonPcAgent(`${wsProto}://${host}/agent-ws`, token);
     res.setHeader('Content-Type', 'text/x-python; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="real-pc-agent.py"');
     res.send(script);
@@ -531,15 +542,10 @@ async function startServer() {
 
   app.get('/api/real-pc-agent.cs', (req, res) => {
     realWin10Bridge.allowReconnect();
-    const fwdProto = String(req.headers['x-forwarded-proto'] || '')
-      .split(',')[0]
-      .trim()
-      .toLowerCase();
-    const proto = fwdProto === 'https' || req.protocol === 'https' ? 'wss' : 'ws';
-    const host = req.headers.host || `localhost:${PORT}`;
+    const { host, wsProto } = getRequestOriginInfo(req);
     const state = desktopStore.getState();
     const token = state.authEnabled ? desktopStore.getAuthToken() : null;
-    const source = buildCSharpPcAgentSource(`${proto}://${host}/agent-ws`, token);
+    const source = buildCSharpPcAgentSource(`${wsProto}://${host}/agent-ws`, token);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="JarvisPcAgent.cs"');
     res.send(source);
@@ -547,12 +553,7 @@ async function startServer() {
 
   app.get('/api/real-pc-agent-builder.bat', (req, res) => {
     realWin10Bridge.allowReconnect();
-    const fwdProto = String(req.headers['x-forwarded-proto'] || '')
-      .split(',')[0]
-      .trim()
-      .toLowerCase();
-    const httpProto = fwdProto === 'https' || req.protocol === 'https' ? 'https' : 'http';
-    const host = req.headers.host || `localhost:${PORT}`;
+    const { host, httpProto } = getRequestOriginInfo(req);
     const bat = buildExeBuilderBatchScript(`${httpProto}://${host}`);
     res.setHeader('Content-Type', 'application/x-msdos-program; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="JarvisPcAgent-Setup.bat"');
@@ -561,12 +562,7 @@ async function startServer() {
 
   app.get('/api/kali-agent.sh', (req, res) => {
     realWin10Bridge.allowReconnect();
-    const fwdProto = String(req.headers['x-forwarded-proto'] || '')
-      .split(',')[0]
-      .trim()
-      .toLowerCase();
-    const httpProto = fwdProto === 'https' || req.protocol === 'https' ? 'https' : 'http';
-    const host = req.headers.host || `localhost:${PORT}`;
+    const { host, httpProto } = getRequestOriginInfo(req);
     const sh = buildKaliLinuxSetupScript(`${httpProto}://${host}`);
     res.setHeader('Content-Type', 'text/x-shellscript; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="jarvis-kali-agent.sh"');
@@ -575,15 +571,10 @@ async function startServer() {
 
   app.get('/api/real-phone-agent.py', (req, res) => {
     realWin10Bridge.allowReconnect();
-    const fwdProto = String(req.headers['x-forwarded-proto'] || '')
-      .split(',')[0]
-      .trim()
-      .toLowerCase();
-    const proto = fwdProto === 'https' || req.protocol === 'https' ? 'wss' : 'ws';
-    const host = req.headers.host || `localhost:${PORT}`;
+    const { host, wsProto } = getRequestOriginInfo(req);
     const state = desktopStore.getState();
     const token = state.authEnabled ? desktopStore.getAuthToken() : null;
-    const script = buildPhoneAgentPython(`${proto}://${host}/agent-ws`, token);
+    const script = buildPhoneAgentPython(`${wsProto}://${host}/agent-ws`, token);
     res.setHeader('Content-Type', 'text/x-python; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="real-phone-agent.py"');
     res.send(script);
@@ -591,12 +582,7 @@ async function startServer() {
 
   app.get('/api/phone-agent.sh', (req, res) => {
     realWin10Bridge.allowReconnect();
-    const fwdProto = String(req.headers['x-forwarded-proto'] || '')
-      .split(',')[0]
-      .trim()
-      .toLowerCase();
-    const httpProto = fwdProto === 'https' || req.protocol === 'https' ? 'https' : 'http';
-    const host = req.headers.host || `localhost:${PORT}`;
+    const { host, httpProto } = getRequestOriginInfo(req);
     const sh = buildPhoneSetupScript(`${httpProto}://${host}`);
     res.setHeader('Content-Type', 'text/x-shellscript; charset=utf-8');
     res.setHeader('Content-Disposition', 'attachment; filename="jarvis-phone-agent.sh"');
