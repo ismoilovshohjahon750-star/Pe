@@ -51,6 +51,8 @@ export function PcConnectModal({
   const [tunnelUrl, setTunnelUrl] = useState<string | null>(null);
   const [startingTunnel, setStartingTunnel] = useState(false);
   const [tunnelError, setTunnelError] = useState<string | null>(null);
+  const [adbTargetInput, setAdbTargetInput] = useState('');
+  const [noAdbChecked, setNoAdbChecked] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -104,10 +106,18 @@ export function PcConnectModal({
     }
   };
 
-  const phoneTermuxCommand = `(curl -fsSL "${origin}/api/phone-agent.sh" -o ~/jarvis-phone-agent.sh 2>/dev/null || python3 -c "import os,urllib.request; urllib.request.urlretrieve('${origin}/api/phone-agent.sh',os.path.expanduser('~/jarvis-phone-agent.sh'))" || python -c "import os,urllib.request; urllib.request.urlretrieve('${origin}/api/phone-agent.sh',os.path.expanduser('~/jarvis-phone-agent.sh'))") && head -n 1 ~/jarvis-phone-agent.sh | grep -q '^#!' && chmod +x ~/jarvis-phone-agent.sh && ~/jarvis-phone-agent.sh || echo "XATO: Public URL emas (HTML qaytdi). Cloudflare Tunnel (trycloudflare.com) ni yoqing!"`;
-  const phoneWirelessCommand = `ADB_TARGET=127.0.0.1:PORT ~/jarvis-phone-agent.sh`;
+  const cleanAdbTarget = adbTargetInput.trim().replace(/[^0-9a-zA-Z.:_-]/g, '');
+  const phoneRunArgs = noAdbChecked
+    ? '~/jarvis-phone-agent.sh --no-adb'
+    : cleanAdbTarget
+      ? `ADB_TARGET=${cleanAdbTarget} ~/jarvis-phone-agent.sh`
+      : '~/jarvis-phone-agent.sh';
+  const phoneTermuxCommand = `(curl -fsSL "${origin}/api/phone-agent.sh" -o ~/jarvis-phone-agent.sh 2>/dev/null || python3 -c "import os,urllib.request; urllib.request.urlretrieve('${origin}/api/phone-agent.sh',os.path.expanduser('~/jarvis-phone-agent.sh'))" || python -c "import os,urllib.request; urllib.request.urlretrieve('${origin}/api/phone-agent.sh',os.path.expanduser('~/jarvis-phone-agent.sh'))") && (head -n 1 ~/jarvis-phone-agent.sh | grep -q '^#!' || { echo "XATO: Public URL emas (HTML qaytdi). Cloudflare Tunnel (trycloudflare.com) ni yoqing!"; false; }) && chmod +x ~/jarvis-phone-agent.sh && ${phoneRunArgs}`;
+  const phoneWirelessCommand = cleanAdbTarget
+    ? `ADB_TARGET=${cleanAdbTarget} ~/jarvis-phone-agent.sh`
+    : `ADB_TARGET=192.168.1.10:37193 ~/jarvis-phone-agent.sh`;
   const exeBuildCommand = `cd $HOME; curl.exe -sL "${origin}/api/real-pc-agent-builder.bat" -o JarvisPcAgent-Setup.bat; .\\JarvisPcAgent-Setup.bat`;
-  const kaliRunCommand = `curl -fsSL "${origin}/api/kali-agent.sh" -o ~/jarvis-kali-agent.sh && head -n 1 ~/jarvis-kali-agent.sh | grep -q '^#!' && chmod +x ~/jarvis-kali-agent.sh && ~/jarvis-kali-agent.sh || echo "XATO: Cloudflare Tunnel (trycloudflare.com) ni yoqing!"`;
+  const kaliRunCommand = `curl -fsSL "${origin}/api/kali-agent.sh" -o ~/jarvis-kali-agent.sh && (head -n 1 ~/jarvis-kali-agent.sh | grep -q '^#!' || { echo "XATO: Cloudflare Tunnel (trycloudflare.com) ni yoqing!"; false; }) && chmod +x ~/jarvis-kali-agent.sh && ~/jarvis-kali-agent.sh`;
   const kaliServiceCommand = `~/jarvis-kali-agent.sh --service`;
   const pipCommand = 'pip install mss pillow pyautogui websockets';
   const pyRunCommand = `cd $HOME; python -c "import urllib.request,runpy; urllib.request.urlretrieve('${origin}/api/real-pc-agent.py','real-pc-agent.py'); runpy.run_path('real-pc-agent.py',run_name='__main__')"`;
@@ -373,6 +383,31 @@ export function PcConnectModal({
                     </li>
                     <li>Quyidagi bir buyruqni Termux ga tashlang:</li>
                   </ol>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 items-center">
+                  <input
+                    type="text"
+                    value={adbTargetInput}
+                    disabled={noAdbChecked}
+                    onChange={(e) => setAdbTargetInput(e.target.value)}
+                    placeholder="Wireless ADB IP:PORT (masalan 192.168.1.10:37193, ixtiyoriy)"
+                    aria-label="Wireless ADB IP va Port"
+                    className={`${LIQUID_INPUT} disabled:opacity-45`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setNoAdbChecked((v) => !v)}
+                    className={`${LIQUID_PILL_BTN} px-3.5 py-2 ${
+                      noAdbChecked
+                        ? 'bg-emerald-500/25 !border-emerald-400/60 text-emerald-100'
+                        : 'text-white/80'
+                    }`}
+                  >
+                    <span className="relative z-10">
+                      {noAdbChecked ? 'ADB-siz rejim: YOQIQ' : 'ADB-siz (--no-adb)'}
+                    </span>
+                  </button>
                 </div>
 
                 <div className="space-y-2">

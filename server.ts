@@ -1024,7 +1024,13 @@ async function startServer() {
 
   app.post('/api/vps/tunnel/start', async (req, res) => {
     try {
-      const port = Number(req.body?.port || 3000);
+      const requestedPort = Number(req.body?.port);
+      const port =
+        Number.isFinite(requestedPort) && requestedPort > 0
+          ? requestedPort === 3000 && PORT !== 3000
+            ? PORT
+            : requestedPort
+          : PORT;
       const status = await startCloudflareTunnel(port);
       res.json(status);
     } catch (err) {

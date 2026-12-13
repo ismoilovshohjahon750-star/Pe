@@ -45,6 +45,7 @@ let lastDiskCheckAt = 0;
 
 let activeTunnelProcess: ChildProcess | null = null;
 let currentTunnelUrl: string | null = null;
+let tunnelRegistered = false;
 let tunnelLogs: string[] = [];
 let tunnelStarting = false;
 let tunnelLastError: string | null = null;
@@ -88,7 +89,7 @@ export function getVpsSystemStats(): VpsSystemStats {
 
 export function getTunnelStatus(): TunnelStatus {
   return {
-    running: Boolean(currentTunnelUrl && !tunnelStarting),
+    running: Boolean(currentTunnelUrl && tunnelRegistered && !tunnelStarting),
     tunnelUrl: currentTunnelUrl,
     starting: tunnelStarting,
     error: tunnelLastError,
@@ -106,6 +107,7 @@ export function stopCloudflareTunnel(): void {
     activeTunnelProcess = null;
   }
   currentTunnelUrl = null;
+  tunnelRegistered = false;
   tunnelStarting = false;
   pushTunnelLog(`[${new Date().toISOString()}] Cloudflare tunnel to'xtatildi.`);
 }
@@ -172,7 +174,7 @@ async function resolveOrDownloadCloudflared(): Promise<string> {
 }
 
 export async function startCloudflareTunnel(port = 3000): Promise<TunnelStatus> {
-  if (currentTunnelUrl && !tunnelStarting) {
+  if (currentTunnelUrl && tunnelRegistered && !tunnelStarting) {
     return getTunnelStatus();
   }
   if (pendingTunnelStart) {
@@ -182,14 +184,19 @@ export async function startCloudflareTunnel(port = 3000): Promise<TunnelStatus> 
   pendingTunnelStart = (async () => {
     stopCloudflareTunnel();
     tunnelStarting = true;
+    tunnelRegistered = false;
     tunnelLastError = null;
-    pushTunnelLog(`[${new Date().toISOString()}] Cloudflare trycloudflare.com tunnel ishga tushirilmoqda (port ${port})...`);
+    pushTunnelLog(`[${new Date().toISOString()}] Cloudflare trycloudflare.com tunnel (HTTP/2) ishga tushirilmoqda (port ${port})...`);
 
     try {
       const binPath = await resolveOrDownloadCloudflared();
-      const child = spawn(binPath, ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`], {
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
+      const child = spawn(
+        binPath,
+        ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--url', `http://127.0.0.1:${port}`],
+        {
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
       activeTunnelProcess = child;
 
       child.on('error', (err) => {
@@ -197,6 +204,7 @@ export async function startCloudflareTunnel(port = 3000): Promise<TunnelStatus> 
         tunnelLastError = err.message;
         if (activeTunnelProcess === child) {
           activeTunnelProcess = null;
+          tunnelRegistered = false;
           tunnelStarting = false;
         }
       });
@@ -210,9 +218,14 @@ export async function startCloudflareTunnel(port = 3000): Promise<TunnelStatus> 
           const match = line.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
           if (match && match[0]) {
             currentTunnelUrl = match[0];
+          }
+          if (/Registered tunnel connection/i.test(line)) {
+            tunnelRegistered = true;
             tunnelStarting = false;
             tunnelLastError = null;
-            pushTunnelLog(`[${new Date().toISOString()}] CLOUDFLARE TUNNEL FAOL: ${currentTunnelUrl}`);
+            if (currentTunnelUrl) {
+              pushTunnelLog(`[${new Date().toISOString()}] CLOUDFLARE TUNNEL FAOL: ${currentTunnelUrl}`);
+            }
           }
         }
       };
@@ -224,6 +237,7 @@ export async function startCloudflareTunnel(port = 3000): Promise<TunnelStatus> 
         pushTunnelLog(`[${new Date().toISOString()}] cloudflared jarayoni yopildi (kod ${code})`);
         if (activeTunnelProcess === child) {
           activeTunnelProcess = null;
+          tunnelRegistered = false;
           tunnelStarting = false;
           if (!currentTunnelUrl) {
             tunnelLastError = `cloudflared chiqish kodi ${code}.`;
@@ -231,16 +245,21 @@ export async function startCloudflareTunnel(port = 3000): Promise<TunnelStatus> 
         }
       });
 
-      // Wait up to 12 seconds for cloudflared to negotiate trycloudflare.com URL
-      for (let i = 0; i < 60; i++) {
-        if (currentTunnelUrl || !activeTunnelProcess) break;
+      // Wait up to 16 seconds for cloudflared to obtain URL AND register an active edge connection
+      for (let i = 0; i < 80; i++) {
+        if ((currentTunnelUrl && tunnelRegistered) || !activeTunnelProcess) break;
         await new Promise((r) => setTimeout(r, 200));
       }
 
-      if (!currentTunnelUrl) {
+      if (!currentTunnelUrl || !tunnelRegistered) {
         tunnelStarting = false;
         if (!tunnelLastError) {
-          tunnelLastError = 'trycloudflare.com manzili 12 soniyada olinmadi.';
+          tunnelLastError = currentTunnelUrl
+            ? 'trycloudflare.com manzili olindi, lekin Cloudflare Edge ga ulanish yakunlanmadi (502 oldini olish uchun qayta urining).'
+            : 'trycloudflare.com manzili 16 soniyada olinmadi.';
+        }
+        if (!tunnelRegistered) {
+          currentTunnelUrl = null;
         }
       }
     } catch (err) {
@@ -248,6 +267,7 @@ export async function startCloudflareTunnel(port = 3000): Promise<TunnelStatus> 
       pushTunnelLog(`[${new Date().toISOString()}] cloudflared tayyorlashda xato: ${msg}`);
       tunnelLastError = msg;
       tunnelStarting = false;
+      tunnelRegistered = false;
     }
 
     return getTunnelStatus();
