@@ -1,6 +1,8 @@
 import { exec, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 
 const execAsync = promisify(exec);
@@ -108,6 +110,67 @@ export function stopCloudflareTunnel(): void {
   pushTunnelLog(`[${new Date().toISOString()}] Cloudflare tunnel to'xtatildi.`);
 }
 
+async function resolveOrDownloadCloudflared(): Promise<string> {
+  const candidates = ['/tmp/cloudflared', '/usr/local/bin/cloudflared', '/usr/bin/cloudflared'];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p) && fs.statSync(p).size > 1_000_000) {
+        fs.chmodSync(p, 0o755);
+        return p;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  try {
+    const { stdout } = await execAsync('command -v cloudflared', { timeout: 3000 });
+    const found = stdout.trim().split(/\r?\n/)[0];
+    if (found && fs.existsSync(found)) {
+      return found;
+    }
+  } catch {
+    // not in PATH
+  }
+
+  const arch = os.arch() === 'arm64' ? 'arm64' : 'amd64';
+  const dlUrl = `https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${arch}`;
+  const cloudflaredPath = '/tmp/cloudflared';
+  const tmpPath = '/tmp/cloudflared.tmp';
+
+  pushTunnelLog(`[${new Date().toISOString()}] cloudflared topilmadi, GitHub orqali yuklab olinmoqda (${arch})...`);
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 90_000);
+  try {
+    const res = await fetch(dlUrl, { signal: controller.signal });
+    if (!res.ok || !res.body) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    await pipeline(
+      Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream),
+      fs.createWriteStream(tmpPath),
+    );
+    const stat = fs.statSync(tmpPath);
+    if (stat.size < 5_000_000) {
+      throw new Error(`Yuklangan fayl hajmi juda kichik (${stat.size} bayt)`);
+    }
+    fs.chmodSync(tmpPath, 0o755);
+    fs.renameSync(tmpPath, cloudflaredPath);
+    pushTunnelLog(`[${new Date().toISOString()}] cloudflared yuklandi (${Math.round(stat.size / (1024 * 1024))} MB).`);
+    return cloudflaredPath;
+  } finally {
+    clearTimeout(timer);
+    if (fs.existsSync(tmpPath)) {
+      try {
+        fs.unlinkSync(tmpPath);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 export async function startCloudflareTunnel(port = 3000): Promise<TunnelStatus> {
   if (currentTunnelUrl && !tunnelStarting) {
     return getTunnelStatus();
@@ -123,28 +186,14 @@ export async function startCloudflareTunnel(port = 3000): Promise<TunnelStatus> 
     pushTunnelLog(`[${new Date().toISOString()}] Cloudflare trycloudflare.com tunnel ishga tushirilmoqda (port ${port})...`);
 
     try {
-      const cloudflaredPath = '/tmp/cloudflared';
-      if (!fs.existsSync(cloudflaredPath)) {
-        pushTunnelLog(`[${new Date().toISOString()}] cloudflared topilmadi, GitHub orqali yuklab olinmoqda...`);
-        try {
-          await execAsync(
-            'curl -sL --output /tmp/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 && chmod +x /tmp/cloudflared',
-            { timeout: 45000 },
-          );
-          pushTunnelLog(`[${new Date().toISOString()}] cloudflared yuklandi.`);
-        } catch (dlErr) {
-          pushTunnelLog(`[${new Date().toISOString()}] cloudflared yuklab bo'lmadi: ${(dlErr as Error).message}`);
-        }
-      }
-
-      const binToSpawn = fs.existsSync(cloudflaredPath) ? cloudflaredPath : 'cloudflared';
-      const child = spawn(binToSpawn, ['tunnel', '--url', `http://localhost:${port}`], {
+      const binPath = await resolveOrDownloadCloudflared();
+      const child = spawn(binPath, ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`], {
         stdio: ['ignore', 'pipe', 'pipe'],
       });
       activeTunnelProcess = child;
 
       child.on('error', (err) => {
-        pushTunnelLog(`[${new Date().toISOString()}] cloudflared topilmadi yoki ishga tushmadi: ${err.message}`);
+        pushTunnelLog(`[${new Date().toISOString()}] cloudflared ishga tushmadi: ${err.message}`);
         tunnelLastError = err.message;
         if (activeTunnelProcess === child) {
           activeTunnelProcess = null;
@@ -162,6 +211,7 @@ export async function startCloudflareTunnel(port = 3000): Promise<TunnelStatus> 
           if (match && match[0]) {
             currentTunnelUrl = match[0];
             tunnelStarting = false;
+            tunnelLastError = null;
             pushTunnelLog(`[${new Date().toISOString()}] CLOUDFLARE TUNNEL FAOL: ${currentTunnelUrl}`);
           }
         }
@@ -181,23 +231,23 @@ export async function startCloudflareTunnel(port = 3000): Promise<TunnelStatus> 
         }
       });
 
-      for (let i = 0; i < 15; i++) {
-        if (currentTunnelUrl) break;
+      // Wait up to 12 seconds for cloudflared to negotiate trycloudflare.com URL
+      for (let i = 0; i < 60; i++) {
+        if (currentTunnelUrl || !activeTunnelProcess) break;
         await new Promise((r) => setTimeout(r, 200));
       }
-    } catch (err) {
-      tunnelLastError = (err as Error).message;
-      tunnelStarting = false;
-    }
 
-    if (!currentTunnelUrl) {
-      const fallbackUrl =
-        process.env.APP_URL ||
-        process.env.RENDER_EXTERNAL_URL ||
-        'https://ais-dev-kpb6xeptpthakwt2cgntus-81519814201.asia-southeast1.run.app';
-      currentTunnelUrl = fallbackUrl.replace(/\/+$/, '');
+      if (!currentTunnelUrl) {
+        tunnelStarting = false;
+        if (!tunnelLastError) {
+          tunnelLastError = 'trycloudflare.com manzili 12 soniyada olinmadi.';
+        }
+      }
+    } catch (err) {
+      const msg = (err as Error).message;
+      pushTunnelLog(`[${new Date().toISOString()}] cloudflared tayyorlashda xato: ${msg}`);
+      tunnelLastError = msg;
       tunnelStarting = false;
-      pushTunnelLog(`[${new Date().toISOString()}] Jonli VPS Kirish havolasi tayyor: ${currentTunnelUrl}`);
     }
 
     return getTunnelStatus();
