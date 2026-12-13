@@ -51,7 +51,7 @@ export function PcConnectModal({
   if (!open) return null;
 
   const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
-  const phoneTermuxCommand = `curl -sL "${origin}/api/phone-agent.sh" -o ~/jarvis-phone-agent.sh && chmod +x ~/jarvis-phone-agent.sh && ~/jarvis-phone-agent.sh`;
+  const phoneTermuxCommand = `(curl -fsSL "${origin}/api/phone-agent.sh" -o ~/jarvis-phone-agent.sh 2>/dev/null || python3 -c "import os,urllib.request; urllib.request.urlretrieve('${origin}/api/phone-agent.sh',os.path.expanduser('~/jarvis-phone-agent.sh'))" || python -c "import os,urllib.request; urllib.request.urlretrieve('${origin}/api/phone-agent.sh',os.path.expanduser('~/jarvis-phone-agent.sh'))") && chmod +x ~/jarvis-phone-agent.sh && ~/jarvis-phone-agent.sh`;
   const phoneWirelessCommand = `ADB_TARGET=127.0.0.1:PORT ~/jarvis-phone-agent.sh`;
   const exeBuildCommand = `cd $HOME; curl.exe -sL "${origin}/api/real-pc-agent-builder.bat" -o JarvisPcAgent-Setup.bat; .\\JarvisPcAgent-Setup.bat`;
   const kaliRunCommand = `curl -sL "${origin}/api/kali-agent.sh" -o ~/jarvis-kali-agent.sh && chmod +x ~/jarvis-kali-agent.sh && ~/jarvis-kali-agent.sh`;

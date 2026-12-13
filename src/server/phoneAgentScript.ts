@@ -64,10 +64,9 @@ if [ "$IS_TERMUX" -eq 1 ]; then
   NEED_PKG=0
   command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1 || NEED_PKG=1
   command -v adb >/dev/null 2>&1 || NEED_PKG=1
-  command -v curl >/dev/null 2>&1 || NEED_PKG=1
   if [ "$NEED_PKG" -eq 1 ]; then
     pkg update -y
-    pkg install -y python android-tools libjpeg-turbo zlib curl
+    pkg install -y python android-tools libjpeg-turbo zlib
   fi
   PY_BIN="$(command -v python3 || command -v python)"
 else
@@ -78,7 +77,6 @@ else
   MISSING_PKGS=()
   command -v python3 >/dev/null 2>&1 || MISSING_PKGS+=(python3)
   python3 -m venv --help >/dev/null 2>&1 || MISSING_PKGS+=(python3-venv)
-  command -v curl >/dev/null 2>&1 || MISSING_PKGS+=(curl)
   command -v adb >/dev/null 2>&1 || MISSING_PKGS+=(android-tools-adb)
   if [ "\${#MISSING_PKGS[@]}" -gt 0 ]; then
     if command -v apt-get >/dev/null 2>&1; then
@@ -91,6 +89,25 @@ else
   fi
   PY_BIN="$(command -v python3)"
 fi
+
+download_file() {
+  URL="$1"
+  DEST="$2"
+  if command -v curl >/dev/null 2>&1 && curl -fsSL "$URL" -o "$DEST" 2>/dev/null; then
+    return 0
+  fi
+  if command -v wget >/dev/null 2>&1 && wget -qO "$DEST" "$URL" 2>/dev/null; then
+    return 0
+  fi
+  "$PY_BIN" - "$URL" "$DEST" <<'PYEOF'
+import sys, urllib.request
+req = urllib.request.Request(sys.argv[1], headers={"User-Agent": "jarvis-phone-agent/1.0"})
+with urllib.request.urlopen(req, timeout=30) as resp:
+    data = resp.read()
+with open(sys.argv[2], "wb") as f:
+    f.write(data)
+PYEOF
+}
 
 mkdir -p "$INSTALL_DIR"
 
@@ -109,7 +126,7 @@ if ! "$VENV_PY" -c "import PIL, websockets" >/dev/null 2>&1; then
 fi
 
 log "Telefon agenti yuklab olinmoqda: $PHONE_PY_URL"
-curl -fsSL "$PHONE_PY_URL" -o "$AGENT_PY"
+download_file "$PHONE_PY_URL" "$AGENT_PY"
 chmod +x "$AGENT_PY"
 
 # Check ADB connection

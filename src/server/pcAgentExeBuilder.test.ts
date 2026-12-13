@@ -126,6 +126,8 @@ test('buildPhoneSetupScript supports Termux and Linux ADB setup with background 
   assert.ok(sh.includes('https://example.com/api/real-phone-agent.py'));
   assert.ok(sh.includes('/data/data/com.termux'));
   assert.ok(sh.includes('android-tools'));
+  assert.ok(sh.includes('download_file'));
+  assert.ok(sh.includes('urllib.request'));
   assert.ok(sh.includes('ADB_TARGET'));
   assert.ok(sh.includes('--background'));
   assert.ok(sh.includes('--stop'));
