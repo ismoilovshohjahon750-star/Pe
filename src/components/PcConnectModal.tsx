@@ -353,8 +353,9 @@ export function PcConnectModal({
                   <strong>Instagram video tugashi bilan avtomatik keyingi videoga o‘tish:</strong> Agent telefon
                   ekranini jonli uzatadi va Instagram ochilganda{' '}
                   <span className="font-mono-tabular">MediaSession</span> (playback tugashi / loop reset) hamda
-                  ekran pastidagi progress chizig‘ini kuzatadi. Video tugashi bilanoq avtomatik keyingi Reel ga
-                  surib yuboradi (J.A.R.V.I.S. ga «Instagram avto o‘tkazishni yoq» deyish ham mumkin).
+                  ekran pastidagi progress chizig‘ini kuzatadi. Agar telefonda <strong>ADB ishlamasa</strong>, agent{' '}
+                  <strong>avtomatik ravishda ADB-siz rejimga</strong> o‘tadi (Shizuku/Root bo‘lsa to‘liq ekran+swipe,
+                  aks holda Termux mahalliy rejimda ishlaydi).
                 </div>
 
                 <div className="space-y-2 text-white/75 leading-relaxed">
@@ -366,8 +367,9 @@ export function PcConnectModal({
                       Telefonga <strong>Termux</strong> (F-Droid yoki GitHub) o‘rnating.
                     </li>
                     <li>
+                      <em>(Ixtiyoriy)</em> To‘liq ekran va avto-swipe uchun{' '}
                       <em>Sozlamalar → Dasturchi parametrlari → Simsiz nosozliklarni tuzatish (Wireless Debugging)</em>{' '}
-                      ni yoqing va Termux da bir marta <code className="text-cyan-200">pkg install android-tools && adb pair IP:PAIR_PORT</code> qiling.
+                      yoqing (ADB ishlamasa ham avtomatik ADB-siz rejimga o‘tadi).
                     </li>
                     <li>Quyidagi bir buyruqni Termux ga tashlang:</li>
                   </ol>
@@ -401,10 +403,10 @@ export function PcConnectModal({
 
                 <div className="space-y-2 pt-1">
                   <div className="flex items-center justify-between text-[11px] text-white/70">
-                    <span>B) Wireless ADB port bilan to‘g‘ridan-to‘g‘ri ulash (PORT o‘rniga ADB portini yozing):</span>
+                    <span>B) To‘g‘ridan-to‘g‘ri ADB-siz rejim (yoki Wireless ADB port bilan):</span>
                     <button
                       type="button"
-                      onClick={() => copyText('phone-wifi', phoneWirelessCommand)}
+                      onClick={() => copyText('phone-wifi', `~/jarvis-phone-agent.sh --no-adb`)}
                       className={`${LIQUID_PILL_BTN} px-3 py-1`}
                     >
                       {copiedStep === 'phone-wifi' ? (
@@ -418,9 +420,9 @@ export function PcConnectModal({
                   <input
                     type="text"
                     readOnly
-                    value={phoneWirelessCommand}
+                    value={`~/jarvis-phone-agent.sh --no-adb   # yoki ${phoneWirelessCommand}`}
                     onClick={(e) => e.currentTarget.select()}
-                    aria-label="Wireless ADB ulanish buyrug'i"
+                    aria-label="ADB-siz rejim yoki Wireless ADB ulanish buyrug'i"
                     className={LIQUID_INPUT}
                   />
                 </div>

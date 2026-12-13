@@ -106,7 +106,7 @@ test('buildKaliLinuxSetupScript generates PEP 668 safe bash installer with X11 t
   assert.ok(sh.includes('--stop'));
 });
 
-test('buildPhoneAgentPython includes ADB streaming, phone actions, and 3-signal Instagram Reels auto-skip', () => {
+test('buildPhoneAgentPython includes ADB streaming, ADB-less fallback (su/rish/no-adb), phone actions, and Instagram Reels auto-skip', () => {
   const py = buildPhoneAgentPython('wss://example.com/agent-ws', 'tok999');
   assert.ok(py.includes('wss://example.com/agent-ws?token=tok999'));
   assert.ok(py.includes('"deviceType": "phone"'));
@@ -118,9 +118,15 @@ test('buildPhoneAgentPython includes ADB streaming, phone actions, and 3-signal 
   assert.ok(py.includes('com.instagram.android'));
   assert.ok(py.includes('agent:instagram_status'));
   assert.ok(py.includes('screencap'));
+  assert.ok(py.includes('_detect_control_backend'));
+  assert.ok(py.includes('JARVIS_NO_ADB'));
+  assert.ok(py.includes('render_no_adb_phone_frame'));
+  assert.ok(py.includes('"no-adb"'));
+  assert.ok(py.includes('"rish"'));
+  assert.ok(py.includes('"su"'));
 });
 
-test('buildPhoneSetupScript supports Termux and Linux ADB setup with background and stop flags', () => {
+test('buildPhoneSetupScript supports Termux/Linux ADB and auto-switches to JARVIS_NO_ADB=1 when ADB fails or is empty', () => {
   const sh = buildPhoneSetupScript('https://example.com/');
   assert.ok(sh.startsWith('#!/usr/bin/env bash'));
   assert.ok(sh.includes('https://example.com/api/real-phone-agent.py'));
@@ -131,6 +137,9 @@ test('buildPhoneSetupScript supports Termux and Linux ADB setup with background 
   assert.ok(sh.includes('download_file'));
   assert.ok(sh.includes('urllib.request'));
   assert.ok(sh.includes('ADB_TARGET'));
+  assert.ok(sh.includes('JARVIS_NO_ADB=1'));
+  assert.ok(sh.includes('--no-adb'));
   assert.ok(sh.includes('--background'));
   assert.ok(sh.includes('--stop'));
+  assert.equal(sh.includes('exit 1'), false);
 });

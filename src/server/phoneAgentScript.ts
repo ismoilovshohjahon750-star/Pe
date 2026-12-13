@@ -6,13 +6,14 @@ export function buildPhoneSetupScript(baseUrl: string): string {
 set -euo pipefail
 
 # ==============================================================================
-# J.A.R.V.I.S. — Real Android Phone ADB Agent + Instagram Reels Auto-Skip
+# J.A.R.V.I.S. — Real Android Phone Agent (ADB + Auto ADB-less Fallback)
 # Works on:
-#   1) Android directly inside Termux (Wireless Debugging -> adb connect)
+#   1) Android directly inside Termux (Wireless Debugging ADB, Shizuku/Root, or ADB-less mode)
 #   2) Kali Linux / Debian / Ubuntu / macOS via USB or Wi-Fi ADB
 # Usage:
 #   curl -sL "${cleanBase}/api/phone-agent.sh" -o ~/jarvis-phone-agent.sh && chmod +x ~/jarvis-phone-agent.sh && ~/jarvis-phone-agent.sh
 # Options:
+#   --no-adb       Start directly in ADB-less (no-adb) mode
 #   --background   Run phone agent in background (nohup)
 #   --stop         Stop background phone agent
 # ==============================================================================
@@ -26,10 +27,12 @@ PID_FILE="\${INSTALL_DIR}/agent.pid"
 LOG_FILE="\${INSTALL_DIR}/agent.log"
 
 MODE="foreground"
+FORCE_NO_ADB=0
 for arg in "$@"; do
   case "$arg" in
     --background|-b) MODE="background" ;;
     --stop) MODE="stop" ;;
+    --no-adb) FORCE_NO_ADB=1 ;;
   esac
 done
 
@@ -59,33 +62,42 @@ if [ -d "/data/data/com.termux" ] || [ -n "\${TERMUX_VERSION:-}" ]; then
   IS_TERMUX=1
 fi
 
+ADB_AVAILABLE=1
+if [ "$FORCE_NO_ADB" -eq 1 ]; then
+  ADB_AVAILABLE=0
+fi
+
 if [ "$IS_TERMUX" -eq 1 ]; then
   log "Termux (Android) muhiti aniqlandi. Kerakli paketlar tekshirilmoqda..."
   NEED_PKG=0
   NEED_UPGRADE=0
   command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1 || NEED_PKG=1
-  if ! command -v adb >/dev/null 2>&1; then
-    NEED_PKG=1
-  elif ! adb version >/dev/null 2>&1; then
-    warn "Termux 'adb' kutubxonasida moslik xatoligi (libc++/openssl) aniqlandi — yangilanmoqda..."
-    NEED_UPGRADE=1
+  if [ "$ADB_AVAILABLE" -eq 1 ]; then
+    if ! command -v adb >/dev/null 2>&1; then
+      NEED_PKG=1
+    elif ! adb version >/dev/null 2>&1; then
+      warn "Termux 'adb' kutubxonasida moslik xatoligi (libc++/openssl) aniqlandi — yangilashga harakat qilinmoqda..."
+      NEED_UPGRADE=1
+    fi
   fi
   if command -v curl >/dev/null 2>&1 && ! curl --version >/dev/null 2>&1; then
     warn "Termux 'curl' kutubxonasi eskirgan (openssl mos emas) — yangilanmoqda..."
     NEED_UPGRADE=1
   fi
   if [ "$NEED_UPGRADE" -eq 1 ]; then
-    pkg update -y
-    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" || pkg upgrade -y
+    pkg update -y || true
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" || pkg upgrade -y || true
     NEED_PKG=1
   fi
   if [ "$NEED_PKG" -eq 1 ]; then
-    pkg update -y
-    pkg install -y libc++ openssl python android-tools libjpeg-turbo zlib
+    pkg update -y || true
+    pkg install -y libc++ openssl python android-tools libjpeg-turbo zlib || pkg install -y python libjpeg-turbo zlib || true
   fi
-  if ! adb version >/dev/null 2>&1; then
-    warn "ADB ishga tushmadi! Termuxda 'pkg upgrade -y' bajaring. Agar Play Store'dan eski Termux o'rnatilgan bo'lsa, GitHub/F-Droid'dagi yangi Termux'ni o'rnating."
-    exit 1
+  if [ "$ADB_AVAILABLE" -eq 1 ]; then
+    if ! command -v adb >/dev/null 2>&1 || ! adb version >/dev/null 2>&1; then
+      ADB_AVAILABLE=0
+      warn "ADB ishlamadi — avtomatik ravishda ADB-siz rejimga o'tilmoqda!"
+    fi
   fi
   PY_BIN="$(command -v python3 || command -v python)"
 else
@@ -96,15 +108,21 @@ else
   MISSING_PKGS=()
   command -v python3 >/dev/null 2>&1 || MISSING_PKGS+=(python3)
   python3 -m venv --help >/dev/null 2>&1 || MISSING_PKGS+=(python3-venv)
-  command -v adb >/dev/null 2>&1 || MISSING_PKGS+=(android-tools-adb)
+  if [ "$ADB_AVAILABLE" -eq 1 ]; then
+    command -v adb >/dev/null 2>&1 || MISSING_PKGS+=(android-tools-adb)
+  fi
   if [ "\${#MISSING_PKGS[@]}" -gt 0 ]; then
     if command -v apt-get >/dev/null 2>&1; then
       log "Tizim paketlari o'rnatilmoqda: \${MISSING_PKGS[*]}"
-      $SUDO apt-get update -qq
-      $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "\${MISSING_PKGS[@]}"
+      $SUDO apt-get update -qq || true
+      $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "\${MISSING_PKGS[@]}" || true
     else
       warn "Quyidagi paketlarni o'rnating: \${MISSING_PKGS[*]}"
     fi
+  fi
+  if [ "$ADB_AVAILABLE" -eq 1 ] && { ! command -v adb >/dev/null 2>&1 || ! adb version >/dev/null 2>&1; }; then
+    ADB_AVAILABLE=0
+    warn "ADB topilmadi yoki ishlamadi — avtomatik ravishda ADB-siz rejimga o'tilmoqda!"
   fi
   PY_BIN="$(command -v python3)"
 fi
@@ -140,7 +158,7 @@ VENV_PIP="\${VENV_DIR}/bin/pip"
 
 if ! "$VENV_PY" -c "import PIL, websockets" >/dev/null 2>&1; then
   log "Python kutubxonalari o'rnatilmoqda (pillow, websockets)..."
-  "$VENV_PIP" install --quiet --upgrade pip
+  "$VENV_PIP" install --quiet --upgrade pip || true
   "$VENV_PIP" install --quiet --upgrade pillow websockets
 fi
 
@@ -148,26 +166,35 @@ log "Telefon agenti yuklab olinmoqda: $PHONE_PY_URL"
 download_file "$PHONE_PY_URL" "$AGENT_PY"
 chmod +x "$AGENT_PY"
 
-# Check ADB connection
-adb start-server >/dev/null 2>&1 || true
-if [ -n "\${ADB_TARGET:-}" ]; then
-  log "ADB manziliga ulanilmoqda: \${ADB_TARGET}"
-  adb connect "\${ADB_TARGET}" || true
-fi
-
-READY_DEVICES="$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1}' || true)"
-if [ -z "$READY_DEVICES" ]; then
-  warn "Hozircha ulangan Android qurilma topilmadi (adb devices bo'sh)."
-  if [ "$IS_TERMUX" -eq 1 ] && [ -t 0 ]; then
-    printf "Wireless Debugging IP:PORT kiriting (masalan 127.0.0.1:41235, o'tkazib yuborish uchun Enter): "
-    read -r INPUT_TARGET || true
-    if [ -n "\${INPUT_TARGET:-}" ]; then
-      export ADB_TARGET="$INPUT_TARGET"
-      adb connect "$ADB_TARGET" || true
-    fi
-  else
-    log "Maslahat: Telefonda USB Debugging yoqing yoki Wireless Debugging orqali 'adb connect IP:PORT' bajaring."
+export JARVIS_NO_ADB=0
+if [ "$ADB_AVAILABLE" -eq 1 ]; then
+  adb start-server >/dev/null 2>&1 || true
+  if [ -n "\${ADB_TARGET:-}" ]; then
+    log "ADB manziliga ulanilmoqda: \${ADB_TARGET}"
+    adb connect "\${ADB_TARGET}" || true
   fi
+
+  READY_DEVICES="$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1}' || true)"
+  if [ -z "$READY_DEVICES" ]; then
+    warn "Ulangan ADB qurilma topilmadi (adb devices bo'sh)."
+    if [ "$IS_TERMUX" -eq 1 ] && [ -t 0 ]; then
+      printf "Wireless Debugging IP:PORT kiriting (yoki ADB-siz rejimga o'tish uchun Enter bosing): "
+      read -r -t 10 INPUT_TARGET || true
+      echo ""
+      if [ -n "\${INPUT_TARGET:-}" ]; then
+        export ADB_TARGET="$INPUT_TARGET"
+        adb connect "$ADB_TARGET" || true
+        READY_DEVICES="$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device" {print $1}' || true)"
+      fi
+    fi
+    if [ -z "$READY_DEVICES" ]; then
+      export JARVIS_NO_ADB=1
+      log "ADB ulanmadi — avtomatik ravishda ADB-siz rejim (JARVIS_NO_ADB=1) faollashtirildi!"
+    fi
+  fi
+else
+  export JARVIS_NO_ADB=1
+  log "ADB-siz rejim faollashtirildi (JARVIS_NO_ADB=1)."
 fi
 
 # Stop any stale instance
@@ -180,16 +207,16 @@ if [ -f "$PID_FILE" ]; then
 fi
 
 if [ "$MODE" = "background" ]; then
-  nohup "\${VENV_PY}" "\${AGENT_PY}" > "$LOG_FILE" 2>&1 &
+  nohup env JARVIS_NO_ADB="$JARVIS_NO_ADB" "\${VENV_PY}" "\${AGENT_PY}" > "$LOG_FILE" 2>&1 &
   NEW_PID=$!
   echo "$NEW_PID" > "$PID_FILE"
-  log "Telefon agenti fonda ishga tushdi (PID: $NEW_PID)."
+  log "Telefon agenti fonda ishga tushdi (PID: $NEW_PID, ADB-siz=$JARVIS_NO_ADB)."
   log "Loglar: tail -f $LOG_FILE"
   log "To'xtatish: $0 --stop"
   exit 0
 fi
 
-log "Telefon agenti ishga tushmoqda (to'xtatish uchun Ctrl+C)..."
-exec "\${VENV_PY}" "\${AGENT_PY}"
+log "Telefon agenti ishga tushmoqda (ADB-siz=$JARVIS_NO_ADB, to'xtatish uchun Ctrl+C)..."
+exec env JARVIS_NO_ADB="$JARVIS_NO_ADB" "\${VENV_PY}" "\${AGENT_PY}"
 `;
 }
