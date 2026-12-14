@@ -334,7 +334,7 @@ def render_no_adb_phone_frame(hostname: str, os_ver: str) -> tuple[bytes, int, i
     draw.text((42, 722), "Jonli ekran + swipe qo'shish: ADB / Shizuku / Root", fill=(251, 191, 36))
 
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=62)
+    img.save(buf, format="JPEG", quality=90, subsampling=0)
     return buf.getvalue(), w, h, 1080, 2400
 
 
@@ -349,14 +349,14 @@ def capture_phone_frame_raw(cached_size: tuple[int, int], hostname: str, os_ver:
                 actual_w, actual_h = img.size
                 _LATEST_IMAGE = img
                 out_w, out_h = actual_w, actual_h
-                if out_w > 720:
-                    out_h = int(out_h * 720 / out_w)
-                    out_w = 720
-                    resized = img.resize((out_w, out_h), Image.BILINEAR)
+                if out_w > 3840:
+                    out_h = int(out_h * 3840 / out_w)
+                    out_w = 3840
+                    resized = img.resize((out_w, out_h), Image.LANCZOS)
                 else:
                     resized = img
                 buf = io.BytesIO()
-                resized.save(buf, format="JPEG", quality=48)
+                resized.save(buf, format="JPEG", quality=90, subsampling=0)
                 return buf.getvalue(), out_w, out_h, actual_w, actual_h
         except Exception:
             pass
@@ -733,7 +733,7 @@ async def connect_once():
     screen_size = [sw, sh]
     print(f"Connecting Android Phone ({hostname}, {os_ver}, {sw}x{sh}, backend={_BACKEND}) to {WS_URI} ...")
 
-    async with websockets.connect(WS_URI, max_size=16 * 1024 * 1024, ping_interval=8, ping_timeout=10) as ws:
+    async with websockets.connect(WS_URI, max_size=32 * 1024 * 1024, ping_interval=8, ping_timeout=10) as ws:
         hello = {
             "type": "agent:hello",
             "deviceType": "phone",

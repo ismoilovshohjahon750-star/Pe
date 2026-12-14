@@ -148,7 +148,7 @@ def render_locked_frame() -> tuple[int, int, bytes]:
     draw.text((60, 232), "Aloqa faol: fonda buyruqlar ishlayapti.", fill=(203, 213, 225))
     draw.text((60, 264), "Jonli Winlogon ekrani va PIN kiritish uchun JarvisPcAgent-Setup.bat (Servis) dan foydalaning.", fill=(148, 163, 184))
     buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=55)
+    img.save(buf, format="JPEG", quality=90, subsampling=0)
     return w, h, buf.getvalue()
 
 
@@ -172,12 +172,12 @@ def capture_frame_raw() -> tuple[bytes, int, int, int, int, int, int, bool, str]
         actual_w, actual_h = raw.width, raw.height
         img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
         out_w, out_h = actual_w, actual_h
-        if out_w > 1280:
-            out_h = int(out_h * 1280 / out_w)
-            out_w = 1280
-            img = img.resize((out_w, out_h), Image.BILINEAR)
+        if out_w > 3840:
+            out_h = int(out_h * 3840 / out_w)
+            out_w = 3840
+            img = img.resize((out_w, out_h), Image.LANCZOS)
         buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=50)
+        img.save(buf, format="JPEG", quality=90, subsampling=0)
         try:
             cx, cy = pyautogui.position()
         except Exception:
@@ -843,7 +843,7 @@ class ShutdownRequested(Exception):
 async def connect_once():
     keep_windows_awake()
     print(f"Connecting real PC to {WS_URI} ...")
-    async with websockets.connect(WS_URI, max_size=16 * 1024 * 1024, ping_interval=8, ping_timeout=10) as ws:
+    async with websockets.connect(WS_URI, max_size=32 * 1024 * 1024, ping_interval=8, ping_timeout=10) as ws:
         try:
             w, h = pyautogui.size()
         except Exception:

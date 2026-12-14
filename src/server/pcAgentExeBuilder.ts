@@ -1531,21 +1531,21 @@ namespace JarvisPcAgent
                             {
                                 using (Bitmap bmp = Image.FromHbitmap(hBmp))
                                 {
-                                    if (w > 1280)
+                                    if (w > 3840)
                                     {
-                                        int targetW = 1280;
-                                        int targetH = (int)((long)h * 1280 / w);
+                                        int targetW = 3840;
+                                        int targetH = (int)((long)h * 3840 / w);
                                         using (Bitmap scaled = new Bitmap(targetW, targetH))
                                         using (Graphics g = Graphics.FromImage(scaled))
                                         {
-                                            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                                            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
                                             g.DrawImage(bmp, 0, 0, targetW, targetH);
                                             w = targetW;
                                             h = targetH;
-                                            return EncodeJpeg(scaled, 48L);
+                                            return EncodeJpeg(scaled, 90L);
                                         }
                                     }
-                                    return EncodeJpeg(bmp, 50L);
+                                    return EncodeJpeg(bmp, 90L);
                                 }
                             }
                         }
@@ -1578,7 +1578,7 @@ namespace JarvisPcAgent
                 g.DrawString("PC QULFLANGAN (Win+L)", titleFont, accent, 60, 190);
                 g.DrawString("Aloqa faol. Jonli Winlogon ekrani va PIN/parol kiritish uchun", subFont, fg, 60, 242);
                 g.DrawString("JarvisPcAgent-Setup.bat ni Administrator (Servis) sifatida o'rnating.", subFont, fg, 60, 274);
-                return EncodeJpeg(lockedBmp, 55L);
+                return EncodeJpeg(lockedBmp, 90L);
             }
         }
 

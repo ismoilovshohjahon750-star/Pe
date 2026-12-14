@@ -40,6 +40,8 @@ test('buildCSharpPcAgentSource produces C# 5 compatible service+session agent wi
   assert.ok(cs.includes('FindMatchingWindow'));
   assert.ok(cs.includes('WaitAndFocusWindow'));
   assert.ok(cs.includes('Focused existing window'));
+  assert.ok(cs.includes('3840'));
+  assert.ok(cs.includes('90L'));
   assert.ok(cs.includes('while (true)'));
   // Every NativeWin32.<member> reference must be declared inside NativeWin32
   const nativeStart = cs.indexOf('internal static class NativeWin32');
@@ -90,6 +92,8 @@ test('buildPythonPcAgent includes Win+L lock, keepalive, DPI awareness, Unicode 
   assert.ok(py.includes('qterminal'));
   assert.ok(py.includes('_ensure_linux_x11_env'));
   assert.ok(py.includes('XAUTHORITY'));
+  assert.ok(py.includes('3840'));
+  assert.ok(py.includes('quality=90, subsampling=0'));
 });
 
 test('buildKaliLinuxSetupScript generates PEP 668 safe bash installer with X11 tools and service modes', () => {
@@ -124,6 +128,8 @@ test('buildPhoneAgentPython includes ADB streaming, ADB-less fallback (su/rish/n
   assert.ok(py.includes('"no-adb"'));
   assert.ok(py.includes('"rish"'));
   assert.ok(py.includes('"su"'));
+  assert.ok(py.includes('3840'));
+  assert.ok(py.includes('quality=90, subsampling=0'));
 });
 
 test('buildPhoneSetupScript supports Termux/Linux ADB and auto-switches to JARVIS_NO_ADB=1 when ADB fails or is empty', () => {
