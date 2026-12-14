@@ -1695,7 +1695,7 @@ namespace JarvisPcAgent
                 double resampleAcc = 0.0;
                 double step = (double)srcRate / 24000.0;
 
-                while (_running && !_shutdownRequested)
+                while (_running)
                 {
                     uint packetFrames = 0;
                     if (cap.GetNextPacketSize(out packetFrames) != 0) break;
@@ -3105,7 +3105,7 @@ export function buildExeBuilderBatchScript(baseHttpOrigin: string): string {
   const csUrl = `${baseHttpOrigin}/api/real-pc-agent.cs`;
   return `@echo off
 setlocal
-title JarvisPcAgent.exe — Builder & Win+L Service Installer
+title JarvisPcAgent.exe - Builder and Win+L Service Installer
 
 if "%~1"=="--install-svc" goto :INSTALL_SVC
 

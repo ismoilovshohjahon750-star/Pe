@@ -44,6 +44,10 @@ test('buildCSharpPcAgentSource produces C# 5 compatible service+session agent wi
   assert.ok(cs.includes('90L'));
   assert.ok(cs.includes('WasapiAudioBridge'));
   assert.ok(cs.includes('audio_stream'));
+  const wasapiStart = cs.indexOf('internal static class WasapiAudioBridge');
+  const wasapiEnd = cs.indexOf('internal static class Program');
+  const wasapiBody = cs.slice(wasapiStart, wasapiEnd);
+  assert.equal(wasapiBody.includes('_shutdownRequested'), false);
   assert.ok(cs.includes('while (true)'));
   // Every NativeWin32.<member> reference must be declared inside NativeWin32
   const nativeStart = cs.indexOf('internal static class NativeWin32');
@@ -66,6 +70,9 @@ test('buildExeBuilderBatchScript builds with System.ServiceProcess and installs 
   assert.ok(bat.includes('JarvisPcAgentService'));
   assert.ok(bat.includes('JarvisPcAgent.exe'));
   assert.ok(bat.includes('%ProgramData%'));
+  const titleLine = bat.split('\n').find((l) => l.startsWith('title ')) || '';
+  assert.equal(titleLine.includes('&'), false);
+  assert.equal(titleLine.includes('—'), false);
 });
 
 test('buildPythonPcAgent includes Win+L lock, keepalive, DPI awareness, Unicode typing, window tools, and fast 1s auto-reconnect loop', () => {
@@ -98,6 +105,7 @@ test('buildPythonPcAgent includes Win+L lock, keepalive, DPI awareness, Unicode 
   assert.ok(py.includes('quality=90, subsampling=0'));
   assert.ok(py.includes('AudioStreamer'));
   assert.ok(py.includes('audio_stream'));
+  assert.ok(py.includes('"VAD\\\\Process_Loopback"'));
 });
 
 test('buildKaliLinuxSetupScript generates PEP 668 safe bash installer with X11 tools and service modes', () => {
