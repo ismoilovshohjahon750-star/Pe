@@ -127,9 +127,13 @@ export function RealWin10View({
   const [keyboardFocused, setKeyboardFocused] = useState(false);
   const [speakerEnabled, setSpeakerEnabled] = useState(true);
   const [mutePcSpeaker, setMutePcSpeaker] = useState(true);
+  const [audioUnlocked, setAudioUnlocked] = useState(false);
+  const [receivingAudio, setReceivingAudio] = useState(false);
   const speakerEnabledRef = useRef(true);
+  speakerEnabledRef.current = speakerEnabled;
   const speakerCtxRef = useRef<AudioContext | null>(null);
   const nextPlayTimeRef = useRef(0);
+  const audioActivityTimerRef = useRef<number | null>(null);
   const onAudioSubscribeRef = useRef(onAudioSubscribe);
   onAudioSubscribeRef.current = onAudioSubscribe;
   const registerAudioHandlerRef = useRef(registerAudioHandler);
@@ -256,41 +260,81 @@ export function RealWin10View({
 
   const isPhone = status.deviceType === 'phone' || /android/i.test(status.osVersion || '');
 
-  const ensureSpeakerAudioContext = useCallback((): AudioContext | null => {
+  const ensureSpeakerAudioContext = useCallback((fromGesture = false): AudioContext | null => {
     if (typeof window === 'undefined') return null;
+    try {
+      const navAudio = (navigator as unknown as { audioSession?: { type?: string } }).audioSession;
+      if (navAudio && navAudio.type !== 'playback') {
+        navAudio.type = 'playback';
+      }
+    } catch {
+      // ignore on browsers without AudioSession API
+    }
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return null;
     if (!speakerCtxRef.current || speakerCtxRef.current.state === 'closed') {
-      speakerCtxRef.current = new AudioCtx();
+      const created = new AudioCtx();
+      created.onstatechange = () => {
+        setAudioUnlocked(created.state === 'running');
+      };
+      speakerCtxRef.current = created;
       nextPlayTimeRef.current = 0;
     }
-    if (speakerCtxRef.current.state === 'suspended') {
-      void speakerCtxRef.current.resume().catch(() => {});
+    const ctx = speakerCtxRef.current;
+    if (ctx.state === 'running') {
+      setAudioUnlocked(true);
+    } else if (fromGesture || ctx.state === 'suspended') {
+      void ctx
+        .resume()
+        .then(() => {
+          setAudioUnlocked(ctx.state === 'running');
+        })
+        .catch(() => {});
     }
-    return speakerCtxRef.current;
+    if (fromGesture) {
+      try {
+        const silentBuf = ctx.createBuffer(1, 1, ctx.sampleRate || 24000);
+        const kick = ctx.createBufferSource();
+        kick.buffer = silentBuf;
+        kick.connect(ctx.destination);
+        kick.start(0);
+      } catch {
+        // ignore silent kick errors
+      }
+    }
+    return ctx;
   }, []);
 
   useEffect(() => {
     if (isPhone || !status.connected) return;
     onAudioSubscribeRef.current?.(speakerEnabled, mutePcSpeaker);
-  }, [isPhone, status.connected, speakerEnabled, mutePcSpeaker]);
+    if (!speakerEnabled || status.audioStreaming) return;
+    const retry = window.setTimeout(() => {
+      if (speakerEnabledRef.current) {
+        onAudioSubscribeRef.current?.(true, mutePcSpeaker);
+      }
+    }, 2200);
+    return () => window.clearTimeout(retry);
+  }, [isPhone, status.connected, status.audioStreaming, speakerEnabled, mutePcSpeaker]);
 
   useEffect(() => {
     const unlockOnGesture = () => {
       if (!speakerEnabledRef.current || isPhone) return;
-      ensureSpeakerAudioContext();
+      ensureSpeakerAudioContext(true);
     };
-    window.addEventListener('pointerdown', unlockOnGesture, { passive: true });
-    window.addEventListener('touchend', unlockOnGesture, { passive: true });
-    window.addEventListener('click', unlockOnGesture, { passive: true });
-    window.addEventListener('keydown', unlockOnGesture, { passive: true });
+    window.addEventListener('touchstart', unlockOnGesture, { passive: true, capture: true });
+    window.addEventListener('pointerdown', unlockOnGesture, { passive: true, capture: true });
+    window.addEventListener('touchend', unlockOnGesture, { passive: true, capture: true });
+    window.addEventListener('click', unlockOnGesture, { passive: true, capture: true });
+    window.addEventListener('keydown', unlockOnGesture, { passive: true, capture: true });
     return () => {
-      window.removeEventListener('pointerdown', unlockOnGesture);
-      window.removeEventListener('touchend', unlockOnGesture);
-      window.removeEventListener('click', unlockOnGesture);
-      window.removeEventListener('keydown', unlockOnGesture);
+      window.removeEventListener('touchstart', unlockOnGesture, { capture: true });
+      window.removeEventListener('pointerdown', unlockOnGesture, { capture: true });
+      window.removeEventListener('touchend', unlockOnGesture, { capture: true });
+      window.removeEventListener('click', unlockOnGesture, { capture: true });
+      window.removeEventListener('keydown', unlockOnGesture, { capture: true });
     };
   }, [ensureSpeakerAudioContext, isPhone]);
 
@@ -299,8 +343,21 @@ export function RealWin10View({
     if (!reg) return;
     reg((packet) => {
       if (!speakerEnabledRef.current) return;
-      const ctx = ensureSpeakerAudioContext();
-      if (!ctx || ctx.state !== 'running') return;
+      setReceivingAudio(true);
+      if (audioActivityTimerRef.current !== null) {
+        window.clearTimeout(audioActivityTimerRef.current);
+      }
+      audioActivityTimerRef.current = window.setTimeout(() => {
+        setReceivingAudio(false);
+        audioActivityTimerRef.current = null;
+      }, 1500);
+
+      const ctx = ensureSpeakerAudioContext(false);
+      if (!ctx || ctx.state !== 'running') {
+        setAudioUnlocked(false);
+        return;
+      }
+      setAudioUnlocked(true);
 
       const samples = base64ToFloat32Pcm(packet.data);
       if (samples.length === 0) return;
@@ -329,10 +386,10 @@ export function RealWin10View({
       src.connect(ctx.destination);
 
       const now = ctx.currentTime;
-      if (nextPlayTimeRef.current < now - 0.02 || nextPlayTimeRef.current > now + 0.45) {
+      if (nextPlayTimeRef.current < now - 0.05 || nextPlayTimeRef.current > now + 0.85) {
         nextPlayTimeRef.current = now + 0.05;
       } else if (nextPlayTimeRef.current < now) {
-        nextPlayTimeRef.current = now + 0.005;
+        nextPlayTimeRef.current = now + 0.01;
       }
       src.start(nextPlayTimeRef.current);
       nextPlayTimeRef.current += audioBuffer.duration;
@@ -342,6 +399,10 @@ export function RealWin10View({
 
   useEffect(() => {
     return () => {
+      if (audioActivityTimerRef.current !== null) {
+        window.clearTimeout(audioActivityTimerRef.current);
+        audioActivityTimerRef.current = null;
+      }
       onAudioSubscribeRef.current?.(false, false);
       if (speakerCtxRef.current) {
         void speakerCtxRef.current.close().catch(() => {});
@@ -351,13 +412,19 @@ export function RealWin10View({
   }, []);
 
   const handleToggleSpeaker = () => {
+    if (speakerEnabled && !audioUnlocked) {
+      ensureSpeakerAudioContext(true);
+      onAudioSubscribeRef.current?.(true, mutePcSpeaker);
+      return;
+    }
     const next = !speakerEnabled;
     speakerEnabledRef.current = next;
     setSpeakerEnabled(next);
     if (next) {
-      ensureSpeakerAudioContext();
+      ensureSpeakerAudioContext(true);
     } else {
       nextPlayTimeRef.current = 0;
+      setReceivingAudio(false);
     }
     onAudioSubscribeRef.current?.(next, mutePcSpeaker);
   };
@@ -365,6 +432,9 @@ export function RealWin10View({
   const handleTogglePcKarnay = () => {
     const nextMute = !mutePcSpeaker;
     setMutePcSpeaker(nextMute);
+    if (speakerEnabled) {
+      ensureSpeakerAudioContext(true);
+    }
     onAudioSubscribeRef.current?.(speakerEnabled, nextMute);
   };
   const screenW = status.screenWidth || frame?.width || (isPhone ? 1080 : 1920);
@@ -900,16 +970,31 @@ export function RealWin10View({
           )}
 
           {!expanded && !isPhone && (
-            <div className="absolute bottom-3 right-14 z-20 flex items-center gap-1.5">
+            <div className="absolute bottom-3 right-14 z-20 flex flex-wrap items-center justify-end gap-1.5 max-w-[calc(100%-5rem)]">
               <button
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={handleToggleSpeaker}
-                aria-label={speakerEnabled ? 'PC ovozini o‘chirish' : 'PC ovozini eshitish'}
-                title={speakerEnabled ? 'PC ovozi: Yoqiq (Brauzerda)' : 'PC ovozi: O‘chiq'}
+                aria-label={
+                  speakerEnabled
+                    ? audioUnlocked
+                      ? 'PC ovozini o‘chirish'
+                      : 'Telefon ovozini yoqish uchun bosing'
+                    : 'PC ovozini eshitish'
+                }
+                title={
+                  status.audioError ||
+                  (speakerEnabled
+                    ? audioUnlocked
+                      ? status.audioDevice || 'PC ovozi: Yoqiq (Brauzerda)'
+                      : 'Brauzer ovozini yoqish uchun bosing'
+                    : 'PC ovozi: O‘chiq')
+                }
                 className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-full border text-[11px] font-medium transition-all duration-150 cursor-pointer ${
                   speakerEnabled
-                    ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-100 shadow-[0_0_16px_rgba(52,211,153,0.3)]'
+                    ? audioUnlocked
+                      ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-100 shadow-[0_0_16px_rgba(52,211,153,0.3)]'
+                      : 'bg-amber-500/30 border-amber-300/75 text-amber-100 shadow-[0_0_16px_rgba(251,191,36,0.35)] animate-pulse'
                     : 'bg-[#0F172A]/85 supports-[backdrop-filter]:bg-white/10 supports-[backdrop-filter]:backdrop-blur-xl border-white/25 text-white/85 hover:text-white hover:bg-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.45)]'
                 }`}
               >
@@ -918,7 +1003,16 @@ export function RealWin10View({
                 ) : (
                   <VolumeX className="w-3.5 h-3.5" strokeWidth={1.75} />
                 )}
-                <span>{speakerEnabled ? 'Ovoz' : 'Ovozsiz'}</span>
+                <span>
+                  {!speakerEnabled
+                    ? 'Ovozsiz'
+                    : audioUnlocked
+                      ? 'Ovoz'
+                      : 'Ovozni yoqish'}
+                </span>
+                {speakerEnabled && receivingAudio && audioUnlocked && (
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-300" aria-hidden="true" />
+                )}
               </button>
 
               {speakerEnabled && (
@@ -928,17 +1022,22 @@ export function RealWin10View({
                   onClick={handleTogglePcKarnay}
                   aria-label={mutePcSpeaker ? 'PC karnayini yoqish' : 'PC karnayini o‘chirish'}
                   title={
-                    mutePcSpeaker
+                    status.audioError ||
+                    (mutePcSpeaker
                       ? 'PC karnayi o‘chiq (ovoz faqat veb-saytga keladi)'
-                      : 'PC karnayi yoqiq (ovoz PC va saytda)'
+                      : 'PC karnayi yoqiq (ovoz PC va saytda)')
                   }
                   className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-full border text-[11px] font-medium transition-all duration-150 cursor-pointer ${
-                    mutePcSpeaker
+                    mutePcSpeaker && (status.speakerMuted ?? true)
                       ? 'bg-cyan-500/25 border-cyan-300/60 text-cyan-100 shadow-[0_0_14px_rgba(34,211,238,0.3)]'
                       : 'bg-amber-500/20 border-amber-300/50 text-amber-100'
                   }`}
                 >
-                  <span>{mutePcSpeaker ? 'Karnay: O‘chiq' : 'Karnay: Yoqiq'}</span>
+                  <span>
+                    {mutePcSpeaker && (status.speakerMuted ?? true)
+                      ? 'Karnay: O‘chiq'
+                      : 'Karnay: Yoqiq'}
+                  </span>
                 </button>
               )}
 

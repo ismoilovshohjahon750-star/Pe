@@ -1025,7 +1025,7 @@ internal static class JarvisAudioHelper
         return "";
     }
 
-    private static void ApplyMute(bool mute)
+    private static bool TrySwitchVirtual()
     {
         try
         {
@@ -1034,36 +1034,46 @@ internal static class JarvisAudioHelper
             if (en.GetDefaultAudioEndpoint(0, 1, out defEp) == 0 && defEp != null)
             {
                 if (_origDevId == null) defEp.GetId(out _origDevId);
-                if (mute)
+                IMMDeviceCollection col;
+                if (en.EnumAudioEndpoints(0, 1, out col) == 0 && col != null)
                 {
-                    IMMDeviceCollection col;
-                    if (en.EnumAudioEndpoints(0, 1, out col) == 0 && col != null)
+                    uint cnt; col.GetCount(out cnt);
+                    string[] keys = new string[] { "cable input", "vb-audio", "steam streaming", "voicemeeter", "virtual audio" };
+                    for (uint i = 0; i < cnt; i++)
                     {
-                        uint cnt; col.GetCount(out cnt);
-                        string[] keys = new string[] { "cable input", "vb-audio", "steam streaming", "voicemeeter", "virtual audio" };
-                        for (uint i = 0; i < cnt; i++)
+                        IMMDevice d; if (col.Item(i, out d) != 0 || d == null) continue;
+                        string n = ReadName(d).ToLowerInvariant();
+                        for (int k = 0; k < keys.Length; k++)
                         {
-                            IMMDevice d; if (col.Item(i, out d) != 0 || d == null) continue;
-                            string n = ReadName(d).ToLowerInvariant();
-                            for (int k = 0; k < keys.Length; k++)
+                            if (n.Contains(keys[k]))
                             {
-                                if (n.Contains(keys[k]))
+                                string vid;
+                                if (d.GetId(out vid) == 0 && !string.IsNullOrEmpty(vid) && vid != _origDevId)
                                 {
-                                    string vid;
-                                    if (d.GetId(out vid) == 0 && !string.IsNullOrEmpty(vid) && vid != _origDevId)
-                                    {
-                                        SetDefaultEndpoint(vid);
-                                        _switchedVirtual = true;
-                                        return;
-                                    }
+                                    SetDefaultEndpoint(vid);
+                                    _switchedVirtual = true;
+                                    return true;
                                 }
                             }
                         }
                     }
                 }
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static void SetPhysicalMute(bool mute)
+    {
+        try
+        {
+            IMMDevice ep;
+            if (Enumerator().GetDefaultAudioEndpoint(0, 1, out ep) == 0 && ep != null)
+            {
                 Guid iidVol = IID_IAudioEndpointVolume;
                 object obj;
-                if (defEp.Activate(ref iidVol, 23, IntPtr.Zero, out obj) == 0 && obj != null)
+                if (ep.Activate(ref iidVol, 23, IntPtr.Zero, out obj) == 0 && obj != null)
                 {
                     IAudioEndpointVolume vol = (IAudioEndpointVolume)obj;
                     if (!_savedMuteValid)
@@ -1117,9 +1127,11 @@ internal static class JarvisAudioHelper
 
         try
         {
-            ApplyMute(mute);
+            if (mute) TrySwitchVirtual();
             IAudioClient client = null;
             bool isPcm24kMono = false;
+            int srcRate = 24000, srcCh = 1, srcBits = 16;
+            bool srcFloat = false;
             if (!_switchedVirtual)
             {
                 IntPtr pp = Marshal.AllocHGlobal(12);
@@ -1134,16 +1146,24 @@ internal static class JarvisAudioHelper
                     Marshal.WriteInt16(pv, 0, 65);
                     Marshal.WriteInt32(pv, 8, 12);
                     Marshal.WriteIntPtr(pv, IntPtr.Size == 8 ? 16 : 12, pp);
-                    ActivationHandler h = new ActivationHandler();
-                    IActivateAudioInterfaceAsyncOperation op;
-                    if (ActivateAudioInterfaceAsync("VAD\\\\Process_Loopback", IID_IAudioClient, pv, h, out op) == 0 && h.Done.Wait(2500) && h.HResult == 0 && h.Client != null)
+                    int[] cr = new int[] { 24000, 48000, 44100, 48000 };
+                    int[] cc = new int[] { 1, 2, 2, 2 };
+                    int[] cf = new int[] { unchecked((int)0x88020000), unchecked((int)0x88020000), unchecked((int)0x88020000), 0x00020000 };
+                    for (int idx = 0; idx < cr.Length; idx++)
                     {
-                        Marshal.WriteInt16(wf, 0, 1); Marshal.WriteInt16(wf, 2, 1);
-                        Marshal.WriteInt32(wf, 4, 24000); Marshal.WriteInt32(wf, 8, 48000);
-                        Marshal.WriteInt16(wf, 12, 2); Marshal.WriteInt16(wf, 14, 16); Marshal.WriteInt16(wf, 16, 0);
-                        if (h.Client.Initialize(0, 0x00020000, 2000000, 0, wf, IntPtr.Zero) == 0)
+                        ActivationHandler h = new ActivationHandler();
+                        IActivateAudioInterfaceAsyncOperation op;
+                        if (ActivateAudioInterfaceAsync("VAD\\\\Process_Loopback", IID_IAudioClient, pv, h, out op) != 0 || !h.Done.Wait(2500) || h.HResult != 0 || h.Client == null) break;
+                        int r = cr[idx], c = cc[idx]; short ba = (short)(c * 2);
+                        Marshal.WriteInt16(wf, 0, 1); Marshal.WriteInt16(wf, 2, (short)c);
+                        Marshal.WriteInt32(wf, 4, r); Marshal.WriteInt32(wf, 8, r * ba);
+                        Marshal.WriteInt16(wf, 12, ba); Marshal.WriteInt16(wf, 14, 16); Marshal.WriteInt16(wf, 16, 0);
+                        if (h.Client.Initialize(0, cf[idx], 2000000, 0, wf, IntPtr.Zero) == 0)
                         {
-                            client = h.Client; isPcm24kMono = true;
+                            client = h.Client; srcRate = r; srcCh = c; srcBits = 16;
+                            isPcm24kMono = (r == 24000 && c == 1);
+                            if (mute) SetPhysicalMute(true);
+                            break;
                         }
                     }
                 }
@@ -1151,11 +1171,10 @@ internal static class JarvisAudioHelper
                 finally { Marshal.FreeHGlobal(pp); Marshal.FreeHGlobal(pv); Marshal.FreeHGlobal(wf); }
             }
 
-            int srcRate = 24000, srcCh = 1, srcBits = 16;
-            bool srcFloat = false;
             IntPtr mixPtr = IntPtr.Zero;
             if (client == null)
             {
+                if (!_switchedVirtual) SetPhysicalMute(false);
                 IMMDevice ep;
                 if (Enumerator().GetDefaultAudioEndpoint(0, 1, out ep) != 0 || ep == null) return 2;
                 Guid iid = IID_IAudioClient; object obj;
@@ -1327,7 +1346,7 @@ class AudioStreamer:
             return
         usable = len(chunk) - (len(chunk) % 2)
         samples = struct.unpack(f"<{usable // 2}h", chunk[:usable])
-        if not any(s >= 6 or s <= -6 for s in samples):
+        if not any(s >= 2 or s <= -2 for s in samples):
             return
         try:
             self._queue.put_nowait(chunk[:usable])

@@ -1312,6 +1312,7 @@ namespace JarvisPcAgent
         private static readonly object StateLock = new object();
         private static volatile bool _running = false;
         private static volatile bool _muteRequested = true;
+        private static volatile bool _effectiveMuted = false;
         private static Thread _thread;
         private static bool _savedMuteValid = false;
         private static bool _savedMuteValue = false;
@@ -1320,31 +1321,38 @@ namespace JarvisPcAgent
         private static string _deviceLabel = "Windows Audio";
         private static string _lastError = null;
         private static Action<byte[], int, int> _chunkCallback;
+        private static Action<Dictionary<string, object>> _statusCallback;
 
-        public static Dictionary<string, object> Configure(bool enabled, bool mutePcSpeaker, Action<byte[], int, int> onChunk)
+        public static Dictionary<string, object> Configure(bool enabled, bool mutePcSpeaker, Action<byte[], int, int> onChunk, Action<Dictionary<string, object>> onStatus)
         {
             lock (StateLock)
             {
                 _chunkCallback = onChunk;
+                _statusCallback = onStatus;
+                bool muteChanged = (_muteRequested != mutePcSpeaker);
                 _muteRequested = mutePcSpeaker;
                 if (!enabled)
                 {
                     StopInternal();
                     return BuildStatusDict();
                 }
-                if (_running)
+                if (_running && !muteChanged)
                 {
-                    ApplySpeakerIsolation(_muteRequested);
                     return BuildStatusDict();
                 }
+                if (_running && muteChanged)
+                {
+                    StopInternal();
+                }
                 _lastError = null;
+                _effectiveMuted = false;
                 _running = true;
                 _thread = new Thread(CaptureLoop);
                 _thread.IsBackground = true;
                 _thread.SetApartmentState(ApartmentState.MTA);
                 _thread.Start();
             }
-            Thread.Sleep(180);
+            Thread.Sleep(240);
             lock (StateLock)
             {
                 return BuildStatusDict();
@@ -1368,6 +1376,7 @@ namespace JarvisPcAgent
             {
                 try { t.Join(1200); } catch { }
             }
+            _effectiveMuted = false;
             RestoreAudioOutput();
         }
 
@@ -1376,10 +1385,19 @@ namespace JarvisPcAgent
             Dictionary<string, object> d = new Dictionary<string, object>();
             d["audioReady"] = true;
             d["audioStreaming"] = _running;
-            d["speakerMuted"] = _running && _muteRequested;
+            d["speakerMuted"] = _running && _effectiveMuted;
             d["audioDevice"] = _deviceLabel;
             d["audioError"] = _lastError;
             return d;
+        }
+
+        private static void NotifyStatus()
+        {
+            Action<Dictionary<string, object>> cb = _statusCallback;
+            if (cb != null)
+            {
+                try { cb(BuildStatusDict()); } catch { }
+            }
         }
 
         private static IMMDeviceEnumerator CreateEnumerator()
@@ -1555,8 +1573,40 @@ namespace JarvisPcAgent
             catch { }
         }
 
-        private static IAudioClient TryCreateProcessLoopbackClient(out bool isPcm24kMono)
+        private static bool TrySwitchToVirtualSink()
         {
+            try
+            {
+                IMMDeviceEnumerator en = CreateEnumerator();
+                if (_originalEndpointId == null)
+                {
+                    IMMDevice defEp;
+                    if (en.GetDefaultAudioEndpoint(0, 1, out defEp) == 0 && defEp != null)
+                    {
+                        string id;
+                        if (defEp.GetId(out id) == 0) _originalEndpointId = id;
+                        _deviceLabel = ReadFriendlyName(defEp);
+                    }
+                }
+                string virtId = FindVirtualPlaybackDeviceId(en);
+                if (!string.IsNullOrEmpty(virtId) && virtId != _originalEndpointId)
+                {
+                    SetDefaultPlayback(virtId);
+                    _switchedToVirtual = true;
+                    _effectiveMuted = true;
+                    _deviceLabel = "Virtual Sink (Karnay o'chiq)";
+                    return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static IAudioClient TryCreateProcessLoopbackClient(out int srcRate, out int srcChannels, out int srcBits, out bool isPcm24kMono)
+        {
+            srcRate = 24000;
+            srcChannels = 1;
+            srcBits = 16;
             isPcm24kMono = false;
             IntPtr pParams = IntPtr.Zero;
             IntPtr pProp = IntPtr.Zero;
@@ -1564,9 +1614,9 @@ namespace JarvisPcAgent
             try
             {
                 pParams = Marshal.AllocHGlobal(12);
-                Marshal.WriteInt32(pParams, 0, 1); // PROCESS_LOOPBACK
+                Marshal.WriteInt32(pParams, 0, 1); // AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK
                 Marshal.WriteInt32(pParams, 4, Process.GetCurrentProcess().Id);
-                Marshal.WriteInt32(pParams, 8, 1); // EXCLUDE own process tree
+                Marshal.WriteInt32(pParams, 8, 1); // PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE
 
                 pProp = Marshal.AllocHGlobal(24);
                 for (int i = 0; i < 24; i++) Marshal.WriteByte(pProp, i, 0);
@@ -1574,27 +1624,48 @@ namespace JarvisPcAgent
                 Marshal.WriteInt32(pProp, 8, 12);
                 Marshal.WriteIntPtr(pProp, IntPtr.Size == 8 ? 16 : 12, pParams);
 
-                ActivationHandler handler = new ActivationHandler();
-                IActivateAudioInterfaceAsyncOperation op;
-                int hr = ActivateAudioInterfaceAsync("VAD\\\\Process_Loopback", IID_IAudioClient, pProp, handler, out op);
-                if (hr != 0 || !handler.Done.Wait(2500) || handler.HResult != 0 || handler.Client == null)
-                {
-                    return null;
-                }
-
                 pWfx = Marshal.AllocHGlobal(18);
-                Marshal.WriteInt16(pWfx, 0, 1);      // WAVE_FORMAT_PCM
-                Marshal.WriteInt16(pWfx, 2, 1);      // Mono
-                Marshal.WriteInt32(pWfx, 4, 24000);  // 24000 Hz
-                Marshal.WriteInt32(pWfx, 8, 48000);  // AvgBytesPerSec
-                Marshal.WriteInt16(pWfx, 12, 2);     // BlockAlign
-                Marshal.WriteInt16(pWfx, 14, 16);    // BitsPerSample
-                Marshal.WriteInt16(pWfx, 16, 0);     // cbSize
+                int[] candRates = new int[] { 24000, 48000, 44100, 48000 };
+                int[] candChans = new int[] { 1, 2, 2, 2 };
+                int[] candFlags = new int[]
+                {
+                    unchecked((int)0x88020000), // LOOPBACK | AUTOCONVERTPCM | SRC_DEFAULT_QUALITY
+                    unchecked((int)0x88020000),
+                    unchecked((int)0x88020000),
+                    0x00020000                  // LOOPBACK only fallback
+                };
 
-                int initHr = handler.Client.Initialize(0, 0x00020000, 2000000, 0, pWfx, IntPtr.Zero);
-                if (initHr != 0) return null;
-                isPcm24kMono = true;
-                return handler.Client;
+                for (int idx = 0; idx < candRates.Length; idx++)
+                {
+                    ActivationHandler handler = new ActivationHandler();
+                    IActivateAudioInterfaceAsyncOperation op;
+                    int hr = ActivateAudioInterfaceAsync("VAD\\\\Process_Loopback", IID_IAudioClient, pProp, handler, out op);
+                    if (hr != 0 || !handler.Done.Wait(2500) || handler.HResult != 0 || handler.Client == null)
+                    {
+                        return null;
+                    }
+                    int r = candRates[idx];
+                    int c = candChans[idx];
+                    short ba = (short)(c * 2);
+                    Marshal.WriteInt16(pWfx, 0, 1);         // WAVE_FORMAT_PCM
+                    Marshal.WriteInt16(pWfx, 2, (short)c);  // nChannels
+                    Marshal.WriteInt32(pWfx, 4, r);         // nSamplesPerSec
+                    Marshal.WriteInt32(pWfx, 8, r * ba);    // nAvgBytesPerSec
+                    Marshal.WriteInt16(pWfx, 12, ba);       // nBlockAlign
+                    Marshal.WriteInt16(pWfx, 14, 16);       // wBitsPerSample
+                    Marshal.WriteInt16(pWfx, 16, 0);        // cbSize
+
+                    int initHr = handler.Client.Initialize(0, candFlags[idx], 2000000, 0, pWfx, IntPtr.Zero);
+                    if (initHr == 0)
+                    {
+                        srcRate = r;
+                        srcChannels = c;
+                        srcBits = 16;
+                        isPcm24kMono = (r == 24000 && c == 1);
+                        return handler.Client;
+                    }
+                }
+                return null;
             }
             catch
             {
@@ -1615,18 +1686,35 @@ namespace JarvisPcAgent
             IntPtr mixFormatPtr = IntPtr.Zero;
             try
             {
-                ApplySpeakerIsolation(_muteRequested);
-
-                bool isPcm24kMono = false;
-                if (!_switchedToVirtual)
-                {
-                    client = TryCreateProcessLoopbackClient(out isPcm24kMono);
-                }
-
                 int srcRate = 24000;
                 int srcChannels = 1;
                 int srcBits = 16;
                 bool srcFloat = false;
+                bool isPcm24kMono = false;
+
+                if (_muteRequested)
+                {
+                    TrySwitchToVirtualSink();
+                }
+
+                if (!_switchedToVirtual)
+                {
+                    client = TryCreateProcessLoopbackClient(out srcRate, out srcChannels, out srcBits, out isPcm24kMono);
+                    if (client != null)
+                    {
+                        if (_muteRequested)
+                        {
+                            SetPhysicalMute(true);
+                            _effectiveMuted = true;
+                            _deviceLabel = "Windows Process Loopback (Karnay o'chiq)";
+                        }
+                        else
+                        {
+                            _effectiveMuted = false;
+                            _deviceLabel = "Windows Process Loopback";
+                        }
+                    }
+                }
 
                 if (client == null)
                 {
@@ -1636,7 +1724,21 @@ namespace JarvisPcAgent
                     {
                         _lastError = "Audio chiqish qurilmasi topilmadi";
                         _running = false;
+                        NotifyStatus();
                         return;
+                    }
+                    string epName = ReadFriendlyName(ep);
+                    if (!_switchedToVirtual)
+                    {
+                        // Endpoint Loopback outputs pure zeros if endpoint itself is muted via SetMute(true).
+                        // Keep endpoint unmuted in fallback mode so audio still reaches the phone.
+                        SetPhysicalMute(false);
+                        _effectiveMuted = false;
+                        _deviceLabel = epName;
+                        if (_muteRequested)
+                        {
+                            _lastError = "PC karnayini o'chirish uchun Win10/11 Process Loopback yoki VB-Cable kerak; ovoz karnay bilan yuborilmoqda";
+                        }
                     }
                     Guid iidClient = IID_IAudioClient;
                     object objClient;
@@ -1644,6 +1746,7 @@ namespace JarvisPcAgent
                     {
                         _lastError = "WASAPI AudioClient ochilmadi";
                         _running = false;
+                        NotifyStatus();
                         return;
                     }
                     client = (IAudioClient)objClient;
@@ -1651,6 +1754,7 @@ namespace JarvisPcAgent
                     {
                         _lastError = "Audio format olinmadi";
                         _running = false;
+                        NotifyStatus();
                         return;
                     }
                     short tag = Marshal.ReadInt16(mixFormatPtr, 0);
@@ -1671,6 +1775,7 @@ namespace JarvisPcAgent
                     {
                         _lastError = "WASAPI Loopback ishga tushmadi";
                         _running = false;
+                        NotifyStatus();
                         return;
                     }
                 }
@@ -1681,6 +1786,7 @@ namespace JarvisPcAgent
                 {
                     _lastError = "WASAPI CaptureClient xatosi";
                     _running = false;
+                    NotifyStatus();
                     return;
                 }
                 IAudioCaptureClient cap = (IAudioCaptureClient)objCap;
@@ -1688,8 +1794,10 @@ namespace JarvisPcAgent
                 {
                     _lastError = "Audio capture Start() xatosi";
                     _running = false;
+                    NotifyStatus();
                     return;
                 }
+                NotifyStatus();
 
                 List<short> outSamples = new List<short>(1920);
                 double resampleAcc = 0.0;
@@ -1796,7 +1904,7 @@ namespace JarvisPcAgent
                 for (int i = 0; i < 960; i++)
                 {
                     short v = samples[i];
-                    if (v >= 6 || v <= -6) audible = true;
+                    if (v >= 2 || v <= -2) audible = true;
                     bytes[i * 2] = (byte)(v & 0xFF);
                     bytes[i * 2 + 1] = (byte)((v >> 8) & 0xFF);
                 }
@@ -2045,6 +2153,20 @@ namespace JarvisPcAgent
                 pkt["sampleRate"] = sampleRate;
                 pkt["channels"] = channels;
                 pkt["timestamp"] = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds;
+                SendText(ws, json.Serialize(pkt), _activeToken);
+            }
+            catch { }
+        }
+
+        private static void OnAudioStatusChanged(Dictionary<string, object> status)
+        {
+            ClientWebSocket ws = _activeWs;
+            JavaScriptSerializer json = _activeJson;
+            if (ws == null || json == null || ws.State != WebSocketState.Open || status == null) return;
+            try
+            {
+                Dictionary<string, object> pkt = new Dictionary<string, object>(status);
+                pkt["type"] = "agent:audio_status";
                 SendText(ws, json.Serialize(pkt), _activeToken);
             }
             catch { }
@@ -3083,7 +3205,7 @@ namespace JarvisPcAgent
             {
                 bool enabled = GetBool(args, "enabled");
                 bool muteSpk = !args.ContainsKey("mutePcSpeaker") || GetBool(args, "mutePcSpeaker");
-                return WasapiAudioBridge.Configure(enabled, muteSpk, OnAudioChunkCaptured);
+                return WasapiAudioBridge.Configure(enabled, muteSpk, OnAudioChunkCaptured, OnAudioStatusChanged);
             }
 
             if (tool == "file_delete")
