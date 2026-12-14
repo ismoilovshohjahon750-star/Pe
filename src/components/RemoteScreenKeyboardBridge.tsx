@@ -1,6 +1,10 @@
 import { useCallback, useRef, type FormEvent, type KeyboardEvent, type RefObject } from 'react';
 import { Keyboard } from 'lucide-react';
-import { extractKeyboardDelta, KEYBOARD_SENTINEL } from '../utils/remoteKeyboard.ts';
+import {
+  extractKeyboardDelta,
+  KEYBOARD_SENTINEL,
+  mapKeyboardEventToRemoteAction,
+} from '../utils/remoteKeyboard.ts';
 
 interface RemoteScreenKeyboardBridgeProps {
   inputRef: RefObject<HTMLInputElement | null>;
@@ -11,6 +15,7 @@ interface RemoteScreenKeyboardBridgeProps {
   backspaceKey: string;
   ctrlKeyCase?: 'lower' | 'upper';
   altF4Key: string;
+  hideToggleButton?: boolean;
   onTypeText: (text: string, enter: boolean) => void;
   onPressKey: (key: string) => void;
 }
@@ -42,6 +47,7 @@ export function RemoteScreenKeyboardBridge({
   backspaceKey,
   ctrlKeyCase = 'lower',
   altF4Key,
+  hideToggleButton = false,
   onTypeText,
   onPressKey,
 }: RemoteScreenKeyboardBridgeProps) {
@@ -79,7 +85,6 @@ export function RemoteScreenKeyboardBridge({
   );
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.metaKey) return;
     const isIme =
       composingRef.current ||
       e.nativeEvent.isComposing ||
@@ -88,16 +93,37 @@ export function RemoteScreenKeyboardBridge({
     if (isIme && e.key !== 'Enter' && e.keyCode !== 13) return;
     if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) return;
 
-    if (e.ctrlKey && e.key.length === 1) {
-      e.preventDefault();
-      const ch = ctrlKeyCase === 'upper' ? e.key.toUpperCase() : e.key.toLowerCase();
-      onPressKey(`${ctrlKeyCase === 'upper' ? 'Ctrl' : 'ctrl'}+${ch}`);
-      return;
-    }
-
     if (e.altKey && e.key === 'F4') {
       e.preventDefault();
       onPressKey(altF4Key);
+      return;
+    }
+
+    if (e.ctrlKey || e.altKey || e.metaKey) {
+      const action = mapKeyboardEventToRemoteAction(
+        {
+          key: e.key,
+          code: e.code,
+          ctrlKey: e.ctrlKey,
+          shiftKey: e.shiftKey,
+          altKey: e.altKey,
+          metaKey: e.metaKey,
+          isComposing: e.nativeEvent.isComposing,
+          keyCode: e.keyCode,
+          altGraph: e.getModifierState?.('AltGraph'),
+        },
+        ctrlKeyCase,
+      );
+      if (action.kind === 'key') {
+        e.preventDefault();
+        onPressKey(action.key);
+        return;
+      }
+      if (action.kind === 'type') {
+        e.preventDefault();
+        onTypeText(action.text, action.enter);
+        return;
+      }
       return;
     }
 
@@ -128,7 +154,27 @@ export function RemoteScreenKeyboardBridge({
     const mapped = specialKeyMap[e.key];
     if (mapped) {
       e.preventDefault();
-      onPressKey(mapped);
+      onPressKey(e.shiftKey ? `Shift+${mapped}` : mapped);
+      return;
+    }
+
+    const fallbackAction = mapKeyboardEventToRemoteAction(
+      {
+        key: e.key,
+        code: e.code,
+        ctrlKey: e.ctrlKey,
+        shiftKey: e.shiftKey,
+        altKey: e.altKey,
+        metaKey: e.metaKey,
+        isComposing: e.nativeEvent.isComposing,
+        keyCode: e.keyCode,
+        altGraph: e.getModifierState?.('AltGraph'),
+      },
+      ctrlKeyCase,
+    );
+    if (fallbackAction.kind === 'key') {
+      e.preventDefault();
+      onPressKey(fallbackAction.key);
     }
   };
 
@@ -191,27 +237,29 @@ export function RemoteScreenKeyboardBridge({
         />
       </form>
 
-      <button
-        type="button"
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => {
-          if (keyboardFocused) {
-            inputRef.current?.blur();
-          } else {
-            focusMobileKeyboardInput(inputRef.current);
-          }
-        }}
-        aria-pressed={keyboardFocused}
-        aria-label={keyboardFocused ? 'Klaviaturani yopish' : 'Ekran klaviaturasini ochish'}
-        title={keyboardFocused ? 'Klaviaturani yopish' : 'Klaviatura'}
-        className={`absolute bottom-3 right-3 z-20 inline-flex items-center justify-center w-9 h-9 rounded-full border transition-all duration-150 cursor-pointer ${
-          keyboardFocused
-            ? 'bg-cyan-500/35 border-cyan-300/75 text-cyan-100 shadow-[0_0_18px_rgba(34,211,238,0.45)]'
-            : 'bg-[#0F172A]/85 supports-[backdrop-filter]:bg-white/10 supports-[backdrop-filter]:backdrop-blur-xl border-white/25 text-white/85 hover:text-white hover:bg-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.45)]'
-        }`}
-      >
-        <Keyboard className="w-4 h-4" strokeWidth={1.75} />
-      </button>
+      {!hideToggleButton && (
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            if (keyboardFocused) {
+              inputRef.current?.blur();
+            } else {
+              focusMobileKeyboardInput(inputRef.current);
+            }
+          }}
+          aria-pressed={keyboardFocused}
+          aria-label={keyboardFocused ? 'Klaviaturani yopish' : 'Ekran klaviaturasini ochish'}
+          title={keyboardFocused ? 'Klaviaturani yopish' : 'Klaviatura'}
+          className={`absolute bottom-3 right-3 z-20 inline-flex items-center justify-center w-9 h-9 rounded-full border transition-all duration-150 cursor-pointer ${
+            keyboardFocused
+              ? 'bg-cyan-500/35 border-cyan-300/75 text-cyan-100 shadow-[0_0_18px_rgba(34,211,238,0.45)]'
+              : 'bg-[#0F172A]/85 supports-[backdrop-filter]:bg-white/10 supports-[backdrop-filter]:backdrop-blur-xl border-white/25 text-white/85 hover:text-white hover:bg-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.45)]'
+          }`}
+        >
+          <Keyboard className="w-4 h-4" strokeWidth={1.75} />
+        </button>
+      )}
     </>
   );
 }

@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   extractKeyboardDelta,
+  isExitFullscreenShortcut,
   isPointInRemoteTextInput,
   KEYBOARD_SENTINEL,
+  mapKeyboardEventToRemoteAction,
   resolveKeyboardLockedPortrait,
   shouldOpenRemoteTouchKeyboard,
 } from './remoteKeyboard.ts';
@@ -120,5 +122,76 @@ test('shouldOpenRemoteTouchKeyboard opens only on touch taps inside visible text
       screenRegions: undefined,
     }),
     false,
+  );
+});
+
+test('isExitFullscreenShortcut matches Ctrl+Shift+E regardless of layout', () => {
+  assert.equal(
+    isExitFullscreenShortcut({ key: 'E', code: 'KeyE', ctrlKey: true, shiftKey: true }),
+    true,
+  );
+  assert.equal(
+    isExitFullscreenShortcut({ key: 'У', code: 'KeyE', ctrlKey: true, shiftKey: true }),
+    true,
+  );
+  assert.equal(
+    isExitFullscreenShortcut({ key: 'e', code: 'KeyE', ctrlKey: true, shiftKey: false }),
+    false,
+  );
+  assert.equal(
+    isExitFullscreenShortcut({ key: 'A', code: 'KeyA', ctrlKey: true, shiftKey: true }),
+    false,
+  );
+  assert.equal(
+    isExitFullscreenShortcut({ key: 'E', code: 'KeyE', ctrlKey: true, shiftKey: true, altKey: true }),
+    false,
+  );
+});
+
+test('mapKeyboardEventToRemoteAction maps combos, F-keys, layouts, and typing accurately', () => {
+  assert.deepEqual(
+    mapKeyboardEventToRemoteAction({ key: 'T', code: 'KeyT', ctrlKey: true, shiftKey: true }),
+    { kind: 'key', key: 'Ctrl+Shift+T' },
+  );
+  // Cyrillic layout Ctrl+Ф with KeyA maps cleanly to Ctrl+A
+  assert.deepEqual(
+    mapKeyboardEventToRemoteAction({ key: 'ф', code: 'KeyA', ctrlKey: true }),
+    { kind: 'key', key: 'Ctrl+A' },
+  );
+  assert.deepEqual(
+    mapKeyboardEventToRemoteAction({ key: 'F4', code: 'F4', altKey: true }),
+    { kind: 'key', key: 'Alt+F4' },
+  );
+  assert.deepEqual(
+    mapKeyboardEventToRemoteAction({ key: 'Tab', code: 'Tab', shiftKey: true }),
+    { kind: 'key', key: 'Shift+Tab' },
+  );
+  assert.deepEqual(
+    mapKeyboardEventToRemoteAction({ key: 'A', code: 'KeyA', shiftKey: true }),
+    { kind: 'type', text: 'A', enter: false },
+  );
+  assert.deepEqual(
+    mapKeyboardEventToRemoteAction({ key: 'r', code: 'KeyR', metaKey: true }),
+    { kind: 'key', key: 'Win+R' },
+  );
+  assert.deepEqual(
+    mapKeyboardEventToRemoteAction({ key: 'F5', code: 'F5' }),
+    { kind: 'key', key: 'F5' },
+  );
+  assert.deepEqual(
+    mapKeyboardEventToRemoteAction({ key: '=', code: 'Equal', ctrlKey: true }),
+    { kind: 'key', key: 'Ctrl+Equal' },
+  );
+  assert.deepEqual(
+    mapKeyboardEventToRemoteAction({ key: 'Escape', code: 'Escape' }),
+    { kind: 'key', key: 'Escape' },
+  );
+  assert.deepEqual(
+    mapKeyboardEventToRemoteAction({ key: ' ', code: 'Space' }),
+    { kind: 'key', key: 'Space' },
+  );
+  assert.deepEqual(
+    mapKeyboardEventToRemoteAction({ key: 'Shift', code: 'ShiftLeft', shiftKey: true }),
+    { kind: 'ignore' },
   );
 });

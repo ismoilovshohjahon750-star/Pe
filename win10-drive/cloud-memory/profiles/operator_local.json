@@ -1,12 +1,12 @@
 {
   "ownerEmail": "operator@local",
-  "interactionCount": 64,
-  "communicationStyle": "balanced",
+  "interactionCount": 69,
+  "communicationStyle": "concise",
   "technicalDepth": "advanced",
   "humorReceptivity": "moderate",
   "detectedMood": "focused",
   "fatigueLevel": "low",
-  "workRhythm": "Kechki faol ish ritmi",
+  "workRhythm": "Kunduzgi intensiv ish ritmi",
   "interests": [
     "Media & Video texnologiyalar",
     "Avtonom AI & RAG",
@@ -16,5 +16,5 @@
   "hiddenIntentHypotheses": [],
   "proactivePredictions": [],
   "adaptationNotes": [],
-  "updatedAt": "2026-12-13T14:31:25.384Z"
+  "updatedAt": "2026-12-14T12:32:03.217Z"
 }

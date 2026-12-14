@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -8,6 +8,7 @@ import {
   Home,
   Instagram,
   Lock,
+  Maximize2,
   Play,
   RotateCcw,
   SkipBack,
@@ -22,7 +23,9 @@ import {
   type RealAgentStatus,
 } from '../desktop/bridge.ts';
 import {
+  isExitFullscreenShortcut,
   isTouchCapableEnvironment,
+  mapKeyboardEventToRemoteAction,
   resolveKeyboardLockedPortrait,
   shouldOpenRemoteTouchKeyboard,
 } from '../utils/remoteKeyboard.ts';
@@ -50,6 +53,8 @@ interface RealWin10ViewProps {
   status: RealAgentStatus;
   frame: RealAgentFrame | null;
   allowRotate?: boolean;
+  onMoveAt?: (x: number, y: number) => void;
+  onDragAt?: (startX: number, startY: number, endX: number, endY: number, button: 'left' | 'right') => void;
   onClickAt: (x: number, y: number, button: 'left' | 'right' | 'double') => void;
   onScrollAt: (x: number, y: number, deltaY: number) => void;
   onTypeText: (text: string, enter: boolean) => void;
@@ -80,6 +85,8 @@ export function RealWin10View({
   status,
   frame,
   allowRotate = true,
+  onMoveAt,
+  onDragAt,
   onClickAt,
   onScrollAt,
   onTypeText,
@@ -90,9 +97,24 @@ export function RealWin10View({
   onOpenPcModal,
 }: RealWin10ViewProps) {
   const lastWheelAt = useRef(0);
+  const lastMoveAt = useRef(0);
   const lastPointerTypeRef = useRef<string>('');
+  const pointerDownRef = useRef<{
+    pointerId: number;
+    clientX: number;
+    clientY: number;
+    x: number;
+    y: number;
+    button: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const historyPushedRef = useRef(false);
+  const exitHintTimerRef = useRef<number | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mobileInputRef = useRef<HTMLInputElement | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [showExitHint, setShowExitHint] = useState(false);
   const [keyboardFocused, setKeyboardFocused] = useState(false);
   const [unlockCode, setUnlockCode] = useState('');
   const [showCode, setShowCode] = useState(false);
@@ -106,6 +128,57 @@ export function RealWin10View({
   );
   const prevPortraitRef = useRef(false);
   const [boxSize, setBoxSize] = useState({ width: 1280, height: 720 });
+
+  const enterExpanded = useCallback(() => {
+    setExpanded(true);
+    setShowExitHint(true);
+    if (exitHintTimerRef.current !== null) {
+      window.clearTimeout(exitHintTimerRef.current);
+    }
+    exitHintTimerRef.current = window.setTimeout(() => {
+      setShowExitHint(false);
+      exitHintTimerRef.current = null;
+    }, 2800);
+
+    if (typeof window !== 'undefined' && !historyPushedRef.current) {
+      try {
+        const currentState =
+          window.history.state && typeof window.history.state === 'object'
+            ? window.history.state
+            : {};
+        window.history.pushState({ ...currentState, jarvisExpandedScreen: true }, '');
+        historyPushedRef.current = true;
+      } catch {
+        // ignore history errors in restricted sandboxes
+      }
+    }
+    window.requestAnimationFrame(() => {
+      try {
+        containerRef.current?.focus({ preventScroll: true });
+      } catch {
+        containerRef.current?.focus();
+      }
+    });
+  }, []);
+
+  const exitExpanded = useCallback((fromPopState = false) => {
+    setExpanded(false);
+    setShowExitHint(false);
+    if (exitHintTimerRef.current !== null) {
+      window.clearTimeout(exitHintTimerRef.current);
+      exitHintTimerRef.current = null;
+    }
+    if (!fromPopState && typeof window !== 'undefined' && historyPushedRef.current) {
+      historyPushedRef.current = false;
+      try {
+        window.history.back();
+      } catch {
+        // ignore
+      }
+    } else if (fromPopState) {
+      historyPushedRef.current = false;
+    }
+  }, []);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -131,6 +204,35 @@ export function RealWin10View({
       ro?.disconnect();
       window.removeEventListener('resize', update);
       vv?.removeEventListener('resize', update);
+    };
+  }, [expanded]);
+
+  useEffect(() => {
+    if (!expanded) return;
+    const onPopState = () => {
+      if (historyPushedRef.current) {
+        exitExpanded(true);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+    };
+  }, [expanded, exitExpanded]);
+
+  useEffect(() => {
+    return () => {
+      if (exitHintTimerRef.current !== null) {
+        window.clearTimeout(exitHintTimerRef.current);
+      }
+      if (typeof window !== 'undefined' && historyPushedRef.current) {
+        historyPushedRef.current = false;
+        try {
+          window.history.back();
+        } catch {
+          // ignore
+        }
+      }
     };
   }, []);
 
@@ -164,53 +266,104 @@ export function RealWin10View({
     return mapClientPointToScreen(e.clientX, e.clientY, rect, screenW, screenH, isPortrait);
   };
 
+  const dispatchRemoteKeyboardEvent = useCallback(
+    (e: {
+      key: string;
+      code?: string;
+      ctrlKey?: boolean;
+      shiftKey?: boolean;
+      altKey?: boolean;
+      metaKey?: boolean;
+      isComposing?: boolean;
+      keyCode?: number;
+      altGraph?: boolean;
+      preventDefault: () => void;
+      stopPropagation?: () => void;
+    }): boolean => {
+      if (isWinLockShortcut(e.key, Boolean(e.metaKey), Boolean(e.ctrlKey), Boolean(e.altKey))) {
+        e.preventDefault();
+        e.stopPropagation?.();
+        onPressKey('Win+L');
+        return true;
+      }
+
+      const action = mapKeyboardEventToRemoteAction(e, 'upper');
+      if (action.kind === 'key') {
+        e.preventDefault();
+        e.stopPropagation?.();
+        onPressKey(action.key);
+        return true;
+      }
+      if (action.kind === 'type') {
+        e.preventDefault();
+        e.stopPropagation?.();
+        onTypeText(action.text, action.enter);
+        return true;
+      }
+      return false;
+    },
+    [onPressKey, onTypeText],
+  );
+
+  useEffect(() => {
+    if (!expanded) return;
+
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      if (isExitFullscreenShortcut(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        exitExpanded(false);
+        return;
+      }
+
+      const target = e.target;
+      if (target === mobileInputRef.current) {
+        return;
+      }
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement
+      ) {
+        return;
+      }
+
+      dispatchRemoteKeyboardEvent({
+        key: e.key,
+        code: e.code,
+        ctrlKey: e.ctrlKey,
+        shiftKey: e.shiftKey,
+        altKey: e.altKey,
+        metaKey: e.metaKey,
+        isComposing: e.isComposing,
+        keyCode: e.keyCode,
+        altGraph: e.getModifierState?.('AltGraph'),
+        preventDefault: () => e.preventDefault(),
+        stopPropagation: () => e.stopPropagation(),
+      });
+    };
+
+    window.addEventListener('keydown', onWindowKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener('keydown', onWindowKeyDown, { capture: true });
+    };
+  }, [expanded, exitExpanded, dispatchRemoteKeyboardEvent]);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (expanded) return;
     if (e.target === mobileInputRef.current) return;
-    if (isWinLockShortcut(e.key, e.metaKey, e.ctrlKey, e.altKey)) {
-      e.preventDefault();
-      onPressKey('Win+L');
-      return;
-    }
-    if (e.metaKey) return;
-    if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) return;
-
-    if (e.ctrlKey && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      onPressKey('Ctrl+S');
-      return;
-    }
-    if (e.ctrlKey && e.key.toLowerCase() === 'c') {
-      e.preventDefault();
-      onPressKey('Ctrl+C');
-      return;
-    }
-    if (e.ctrlKey && e.key.toLowerCase() === 'v') {
-      e.preventDefault();
-      onPressKey('Ctrl+V');
-      return;
-    }
-    if (e.ctrlKey && e.key.toLowerCase() === 'a') {
-      e.preventDefault();
-      onPressKey('Ctrl+A');
-      return;
-    }
-    if (e.altKey && e.key === 'F4') {
-      e.preventDefault();
-      onPressKey('Alt+F4');
-      return;
-    }
-
-    const mapped = SPECIAL_KEY_MAP[e.key];
-    if (mapped) {
-      e.preventDefault();
-      onPressKey(mapped);
-      return;
-    }
-
-    if (e.key.length === 1 && !e.ctrlKey && !e.altKey) {
-      e.preventDefault();
-      onTypeText(e.key, false);
-    }
+    dispatchRemoteKeyboardEvent({
+      key: e.key,
+      code: e.code,
+      ctrlKey: e.ctrlKey,
+      shiftKey: e.shiftKey,
+      altKey: e.altKey,
+      metaKey: e.metaKey,
+      isComposing: e.nativeEvent.isComposing,
+      keyCode: e.keyCode,
+      altGraph: e.getModifierState?.('AltGraph'),
+      preventDefault: () => e.preventDefault(),
+    });
   };
 
   const shouldShowUnlockBar = !isPhone && (isLocked || manualUnlockBar);
@@ -245,7 +398,12 @@ export function RealWin10View({
       aria-label={isPhone ? 'Real Phone Screen' : 'Real PC Screen'}
       data-locked={isLocked ? 'true' : 'false'}
       data-reconnecting={isReconnecting ? 'true' : 'false'}
-      className="relative flex-1 min-h-0 w-full flex items-center justify-center bg-[#03060C] overflow-hidden focus:outline-none"
+      data-expanded={expanded ? 'true' : 'false'}
+      className={
+        expanded
+          ? 'fixed inset-0 z-[80] w-screen h-[100dvh] flex items-center justify-center bg-[#03060C] overflow-hidden focus:outline-none select-none'
+          : 'relative flex-1 min-h-0 w-full flex items-center justify-center bg-[#03060C] overflow-hidden focus:outline-none'
+      }
     >
       {frame?.data ? (
         <>
@@ -259,13 +417,64 @@ export function RealWin10View({
               height: `${fitH}px`,
               maxWidth: 'none',
               maxHeight: 'none',
-              touchAction: 'manipulation',
+              touchAction: expanded ? 'none' : 'manipulation',
               transform: isPortrait ? 'rotate(90deg)' : undefined,
             }}
             onPointerDown={(e) => {
               lastPointerTypeRef.current = e.pointerType || '';
+              if (e.button === 0 || e.button === 2) {
+                const { x, y } = mapCoords(e);
+                pointerDownRef.current = {
+                  pointerId: e.pointerId,
+                  clientX: e.clientX,
+                  clientY: e.clientY,
+                  x,
+                  y,
+                  button: e.button,
+                  moved: false,
+                };
+              }
+            }}
+            onPointerMove={(e) => {
+              const down = pointerDownRef.current;
+              if (down && down.pointerId === e.pointerId) {
+                if (!down.moved && Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) >= 10) {
+                  down.moved = true;
+                }
+                return;
+              }
+              if (isPhone || e.pointerType !== 'mouse' || !onMoveAt) return;
+              const now = Date.now();
+              if (now - lastMoveAt.current < 85) return;
+              lastMoveAt.current = now;
+              const { x, y } = mapCoords(e);
+              onMoveAt(x, y);
+            }}
+            onPointerUp={(e) => {
+              const down = pointerDownRef.current;
+              if (!down || down.pointerId !== e.pointerId) return;
+              pointerDownRef.current = null;
+              if (down.moved) {
+                const { x, y } = mapCoords(e);
+                suppressNextClickRef.current = true;
+                window.setTimeout(() => {
+                  suppressNextClickRef.current = false;
+                }, 150);
+                if (onDragAt) {
+                  onDragAt(down.x, down.y, x, y, down.button === 2 ? 'right' : 'left');
+                } else {
+                  onClickAt(x, y, down.button === 2 ? 'right' : 'left');
+                }
+              }
+            }}
+            onPointerCancel={() => {
+              pointerDownRef.current = null;
             }}
             onClick={(e) => {
+              if (suppressNextClickRef.current) {
+                suppressNextClickRef.current = false;
+                return;
+              }
               const { x, y } = mapCoords(e);
               onClickAt(x, y, 'left');
               const openKeyboard = shouldOpenRemoteTouchKeyboard({
@@ -281,7 +490,11 @@ export function RealWin10View({
                 if (keyboardFocused) {
                   mobileInputRef.current?.blur();
                 }
-                containerRef.current?.focus({ preventScroll: true });
+                try {
+                  containerRef.current?.focus({ preventScroll: true });
+                } catch {
+                  containerRef.current?.focus();
+                }
               }
             }}
             onDoubleClick={(e) => {
@@ -290,6 +503,10 @@ export function RealWin10View({
             }}
             onContextMenu={(e) => {
               e.preventDefault();
+              if (suppressNextClickRef.current) {
+                suppressNextClickRef.current = false;
+                return;
+              }
               const { x, y } = mapCoords(e);
               onClickAt(x, y, 'right');
             }}
@@ -303,7 +520,30 @@ export function RealWin10View({
             className="shrink-0 select-none cursor-default"
           />
 
-          {(isReconnecting || !status.connected) && (
+          {!expanded && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={enterExpanded}
+              aria-label="Ekranni kattalashtirish"
+              title="Ekranni kattalashtirish (Chiqish: Ctrl+Shift+E)"
+              className="absolute top-3 right-3 z-30 inline-flex items-center justify-center w-9 h-9 rounded-full bg-[#0F172A]/85 supports-[backdrop-filter]:bg-white/10 supports-[backdrop-filter]:backdrop-blur-xl border border-white/25 text-white/85 hover:text-white hover:bg-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.45)] transition-all duration-150 cursor-pointer"
+            >
+              <Maximize2 className="w-4 h-4" strokeWidth={1.75} />
+            </button>
+          )}
+
+          {expanded && showExitHint && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="pointer-events-none fixed top-3 left-1/2 -translate-x-1/2 z-[90] px-3.5 py-1.5 rounded-xl bg-[#0B1220]/90 supports-[backdrop-filter]:bg-[#0B1220]/75 supports-[backdrop-filter]:backdrop-blur-xl border border-cyan-300/35 text-[11px] font-medium text-cyan-100 shadow-[0_8px_24px_rgba(0,0,0,0.6)] whitespace-nowrap"
+            >
+              Chiqish: Shift+Ctrl+E (Kompyuter) · Orqaga (Telefon)
+            </div>
+          )}
+
+          {!expanded && (isReconnecting || !status.connected) && (
             <div
               role="status"
               aria-live="polite"
@@ -320,7 +560,7 @@ export function RealWin10View({
             </div>
           )}
 
-          {isPhone && status.connected && (
+          {!expanded && isPhone && status.connected && (
             <>
               {/* Top floating Instagram Reels Auto-Skip Bar */}
               <div
@@ -472,7 +712,7 @@ export function RealWin10View({
             </>
           )}
 
-          {shouldShowUnlockBar && (
+          {!expanded && shouldShowUnlockBar && (
             <form
               onSubmit={handleUnlockSubmit}
               onKeyDown={(e) => e.stopPropagation()}
@@ -529,7 +769,7 @@ export function RealWin10View({
             </form>
           )}
 
-          {!isPhone && (
+          {!expanded && !isPhone && (
             <div className="absolute bottom-3 right-14 z-20 flex items-center gap-1.5">
               <button
                 type="button"
@@ -574,6 +814,7 @@ export function RealWin10View({
             backspaceKey="Backspace"
             ctrlKeyCase="upper"
             altF4Key="Alt+F4"
+            hideToggleButton={expanded}
             onTypeText={onTypeText}
             onPressKey={onPressKey}
           />

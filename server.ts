@@ -417,6 +417,25 @@ async function startServer() {
         case 'user:linux_key':
           await realLinuxDesktop.pressKey(String(msg.key ?? 'Return'));
           break;
+        case 'user:real_move':
+          if (realWin10Bridge.getStatus().connected) {
+            await realWin10Bridge.executeOnAgent('desktop_move', {
+              x: Number(msg.x ?? 0),
+              y: Number(msg.y ?? 0),
+            });
+          }
+          break;
+        case 'user:real_drag':
+          if (realWin10Bridge.getStatus().connected) {
+            await realWin10Bridge.executeOnAgent('desktop_drag', {
+              startX: Number(msg.startX ?? 0),
+              startY: Number(msg.startY ?? 0),
+              endX: Number(msg.endX ?? 0),
+              endY: Number(msg.endY ?? 0),
+              button: msg.button === 'right' ? 'right' : 'left',
+            });
+          }
+          break;
         case 'user:real_click':
           if (realWin10Bridge.getStatus().connected) {
             await realWin10Bridge.executeOnAgent('desktop_click', {
@@ -1457,6 +1476,25 @@ async function startServer() {
                   ? msg.section
                   : 'system',
               );
+              break;
+            case 'user:real_move':
+              if (realWin10Bridge.getStatus().connected) {
+                await realWin10Bridge.executeOnAgent('desktop_move', {
+                  x: Number(msg.x ?? 0),
+                  y: Number(msg.y ?? 0),
+                });
+              }
+              break;
+            case 'user:real_drag':
+              if (realWin10Bridge.getStatus().connected) {
+                await realWin10Bridge.executeOnAgent('desktop_drag', {
+                  startX: Number(msg.startX ?? 0),
+                  startY: Number(msg.startY ?? 0),
+                  endX: Number(msg.endX ?? 0),
+                  endY: Number(msg.endY ?? 0),
+                  button: msg.button === 'right' ? 'right' : 'left',
+                });
+              }
               break;
             case 'user:real_click':
               if (realWin10Bridge.getStatus().connected) {

@@ -644,6 +644,12 @@ export default function App() {
               status={realAgentStatus}
               frame={realAgentFrame}
               allowRotate={!jarvisOpen}
+              onMoveAt={(x, y) =>
+                sendWs({ type: 'user:real_move', x, y })
+              }
+              onDragAt={(startX, startY, endX, endY, button) =>
+                sendWs({ type: 'user:real_drag', startX, startY, endX, endY, button })
+              }
               onClickAt={(x, y, button) =>
                 sendWs({ type: 'user:real_click', x, y, button })
               }

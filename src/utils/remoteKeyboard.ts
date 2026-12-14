@@ -131,3 +131,173 @@ export function shouldOpenRemoteTouchKeyboard(params: {
   if (!isTouchInput) return false;
   return isPointInRemoteTextInput(params.x, params.y, params.screenRegions);
 }
+
+export interface KeyboardEventLike {
+  key: string;
+  code?: string;
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+  metaKey?: boolean;
+  isComposing?: boolean;
+  keyCode?: number;
+  altGraph?: boolean;
+}
+
+export type RemoteKeyboardAction =
+  | { kind: 'ignore' }
+  | { kind: 'key'; key: string }
+  | { kind: 'type'; text: string; enter: boolean };
+
+const MODIFIER_ONLY_KEYS = new Set([
+  'Shift',
+  'Control',
+  'Alt',
+  'Meta',
+  'OS',
+  'AltGraph',
+]);
+
+const REMOTE_SPECIAL_KEYS: Record<string, string> = {
+  Enter: 'Enter',
+  Escape: 'Escape',
+  Backspace: 'Backspace',
+  Tab: 'Tab',
+  Delete: 'Delete',
+  Insert: 'Insert',
+  Home: 'Home',
+  End: 'End',
+  PageUp: 'PageUp',
+  PageDown: 'PageDown',
+  ArrowUp: 'ArrowUp',
+  ArrowDown: 'ArrowDown',
+  ArrowLeft: 'ArrowLeft',
+  ArrowRight: 'ArrowRight',
+  CapsLock: 'CapsLock',
+  PrintScreen: 'PrintScreen',
+  Pause: 'Pause',
+  ContextMenu: 'Apps',
+  F1: 'F1',
+  F2: 'F2',
+  F3: 'F3',
+  F4: 'F4',
+  F5: 'F5',
+  F6: 'F6',
+  F7: 'F7',
+  F8: 'F8',
+  F9: 'F9',
+  F10: 'F10',
+  F11: 'F11',
+  F12: 'F12',
+};
+
+const CODE_TO_COMBO_KEY: Record<string, string> = {
+  Minus: 'Minus',
+  Equal: 'Equal',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Semicolon: ';',
+  Quote: "'",
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+  Backquote: '`',
+  Space: 'Space',
+  NumpadAdd: 'Plus',
+  NumpadSubtract: 'Minus',
+  NumpadMultiply: '*',
+  NumpadDivide: '/',
+  NumpadDecimal: '.',
+};
+
+function resolveComboBaseKey(e: KeyboardEventLike): string | null {
+  const special = REMOTE_SPECIAL_KEYS[e.key];
+  if (special) return special;
+  if (e.key === ' ') return 'Space';
+
+  const code = e.code || '';
+  if (/^Key[A-Z]$/.test(code)) {
+    return code.slice(3);
+  }
+  if (/^Digit[0-9]$/.test(code)) {
+    return code.slice(5);
+  }
+  if (/^Numpad[0-9]$/.test(code)) {
+    return code.slice(6);
+  }
+  if (CODE_TO_COMBO_KEY[code]) {
+    return CODE_TO_COMBO_KEY[code];
+  }
+  if (e.key.length === 1) {
+    if (e.key === '+') return 'Plus';
+    if (e.key === '=') return 'Equal';
+    if (e.key === '-') return 'Minus';
+    return /^[a-z]$/i.test(e.key) ? e.key.toUpperCase() : e.key;
+  }
+  return null;
+}
+
+export function isExitFullscreenShortcut(e: KeyboardEventLike): boolean {
+  const isE = e.code === 'KeyE' || e.key.toLowerCase() === 'e';
+  return Boolean(e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && isE);
+}
+
+/**
+ * Converts a browser KeyboardEvent into a remote PC/phone action, forwarding
+ * arbitrary modifier combos (Ctrl+Shift+T, Ctrl+Z, Alt+Tab, Shift+Arrow, Win+R,
+ * F1..F12, etc.) layout-independently while preserving Shift+char typing.
+ */
+export function mapKeyboardEventToRemoteAction(
+  e: KeyboardEventLike,
+  ctrlCase: 'lower' | 'upper' = 'upper',
+): RemoteKeyboardAction {
+  if (e.isComposing || e.key === 'Unidentified' || e.keyCode === 229) {
+    return { kind: 'ignore' };
+  }
+  if (MODIFIER_ONLY_KEYS.has(e.key)) {
+    return { kind: 'ignore' };
+  }
+
+  const ctrl = Boolean(e.ctrlKey);
+  const alt = Boolean(e.altKey);
+  const shift = Boolean(e.shiftKey);
+  const meta = Boolean(e.metaKey);
+
+  // AltGr on European keyboards types a single symbol directly
+  if (e.altGraph && e.key.length === 1) {
+    return { kind: 'type', text: e.key, enter: false };
+  }
+
+  const hasCommandModifier = ctrl || alt || meta;
+  const special = REMOTE_SPECIAL_KEYS[e.key];
+
+  if (special || hasCommandModifier) {
+    const base = resolveComboBaseKey(e);
+    if (!base) return { kind: 'ignore' };
+
+    const mods: string[] = [];
+    if (ctrl) mods.push(ctrlCase === 'lower' ? 'ctrl' : 'Ctrl');
+    if (alt) mods.push(ctrlCase === 'lower' ? 'alt' : 'Alt');
+    if (shift) mods.push(ctrlCase === 'lower' ? 'shift' : 'Shift');
+    if (meta) mods.push(ctrlCase === 'lower' ? 'win' : 'Win');
+
+    const formattedBase =
+      ctrlCase === 'lower' && base.length === 1 ? base.toLowerCase() : base;
+
+    return {
+      kind: 'key',
+      key: mods.length > 0 ? `${mods.join('+')}+${formattedBase}` : base,
+    };
+  }
+
+  if (e.key === ' ') {
+    return { kind: 'key', key: 'Space' };
+  }
+
+  if (e.key.length === 1) {
+    return { kind: 'type', text: e.key, enter: false };
+  }
+
+  return { kind: 'ignore' };
+}

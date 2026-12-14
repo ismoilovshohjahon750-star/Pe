@@ -889,6 +889,12 @@ namespace JarvisPcAgent
             if (t == "arrowup" || t == "up") { vk = 0x26; extended = true; return true; }
             if (t == "arrowright" || t == "right") { vk = 0x27; extended = true; return true; }
             if (t == "arrowdown" || t == "down") { vk = 0x28; extended = true; return true; }
+            if (t == "equal" || t == "plus") { vk = 0xBB; return true; }
+            if (t == "minus") { vk = 0xBD; return true; }
+            if (t == "capslock") { vk = 0x14; return true; }
+            if (t == "printscreen") { vk = 0x2C; extended = true; return true; }
+            if (t == "pause") { vk = 0x13; return true; }
+            if (t == "apps" || t == "contextmenu") { vk = 0x5D; extended = true; return true; }
 
             if (t.StartsWith("f") && t.Length <= 3)
             {
