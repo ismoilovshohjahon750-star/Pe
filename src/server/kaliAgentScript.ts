@@ -118,6 +118,7 @@ command -v xdotool >/dev/null 2>&1 || MISSING_PKGS+=(xdotool)
 command -v xclip >/dev/null 2>&1 || MISSING_PKGS+=(xclip)
 command -v xsel >/dev/null 2>&1 || MISSING_PKGS+=(xsel)
 command -v wmctrl >/dev/null 2>&1 || MISSING_PKGS+=(wmctrl)
+command -v parec >/dev/null 2>&1 || MISSING_PKGS+=(pulseaudio-utils)
 
 if [ "\${#MISSING_PKGS[@]}" -gt 0 ]; then
   if command -v apt-get >/dev/null 2>&1; then

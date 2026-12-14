@@ -10,6 +10,7 @@ Run:
 """
 
 import asyncio
+import atexit
 import base64
 import ctypes
 import getpass
@@ -18,10 +19,14 @@ import json
 import os
 import platform
 import glob
+import queue
 import shutil
 import socket
+import struct
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import webbrowser
 from pathlib import Path
@@ -621,6 +626,11 @@ def run_tool(tool: str, args: dict):
         _FORCE_FRAME = True
         return f"Sent key {key}"
 
+    if tool == "audio_stream":
+        enabled = bool(args.get("enabled", False))
+        mute_spk = bool(args.get("mutePcSpeaker", True))
+        return AUDIO_STREAMER.configure(enabled, mute_spk)
+
     if tool == "clipboard_get":
         return _clipboard_get()
 
@@ -836,6 +846,644 @@ def run_tool(tool: str, args: dict):
     raise ValueError(f"Unsupported tool: {tool}")
 
 
+_WIN_AUDIO_CS = r"""
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+internal static class JarvisAudioHelper
+{
+    private static readonly Guid CLSID_MMDeviceEnumerator = new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E");
+    private static readonly Guid CLSID_PolicyConfig = new Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9");
+    private static readonly Guid IID_IAudioClient = new Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2");
+    private static readonly Guid IID_IAudioCaptureClient = new Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317");
+    private static readonly Guid IID_IAudioEndpointVolume = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
+    private static readonly Guid KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = new Guid("00000003-0000-0010-8000-00AA00389B71");
+
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMDeviceEnumerator
+    {
+        int EnumAudioEndpoints(int flow, int stateMask, out IMMDeviceCollection devices);
+        int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice endpoint);
+    }
+
+    [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMDeviceCollection
+    {
+        int GetCount(out uint count);
+        int Item(uint index, out IMMDevice device);
+    }
+
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IMMDevice
+    {
+        int Activate(ref Guid iid, int ctx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object obj);
+        int OpenPropertyStore(int access, out IPropertyStore props);
+        int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+    }
+
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IPropertyStore
+    {
+        int GetCount(out uint count);
+        int GetAt(uint idx, IntPtr key);
+        int GetValue(IntPtr key, IntPtr propVar);
+    }
+
+    [ComImport, Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IAudioClient
+    {
+        int Initialize(int mode, int flags, long bufDur, long periodicity, IntPtr format, IntPtr sessionGuid);
+        void _S1(); void _S2(); void _S3(); void _S4();
+        int GetMixFormat(out IntPtr format);
+        void _S6();
+        int Start();
+        int Stop();
+        void _S9(); void _S10();
+        int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object service);
+    }
+
+    [ComImport, Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IAudioCaptureClient
+    {
+        int GetBuffer(out IntPtr data, out uint frames, out uint flags, out ulong devPos, out ulong qpcPos);
+        int ReleaseBuffer(uint frames);
+        int GetNextPacketSize(out uint frames);
+    }
+
+    [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IAudioEndpointVolume
+    {
+        void _V0(); void _V1(); void _V2(); void _V3(); void _V4(); void _V5();
+        void _V6(); void _V7(); void _V8(); void _V9(); void _V10();
+        int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid ctx);
+        int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+    }
+
+    [ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IPolicyConfig
+    {
+        void _P0(); void _P1(); void _P2(); void _P3(); void _P4();
+        void _P5(); void _P6(); void _P7(); void _P8(); void _P9();
+        int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string devId, int role);
+    }
+
+    [ComImport, Guid("72A22D78-CDE4-431D-B8CC-843A71199B6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IActivateAudioInterfaceAsyncOperation
+    {
+        [PreserveSig]
+        int GetActivateResult(out int hr, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+    }
+
+    [ComImport, Guid("41D949AB-9862-444A-80F6-C261334DA5EB"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IActivateAudioInterfaceCompletionHandler
+    {
+        void ActivateCompleted(IActivateAudioInterfaceAsyncOperation op);
+    }
+
+    [ComImport, Guid("94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IAgileObject { }
+
+    [ComVisible(true)]
+    private sealed class ActivationHandler : IActivateAudioInterfaceCompletionHandler, IAgileObject
+    {
+        public ManualResetEventSlim Done = new ManualResetEventSlim(false);
+        public IAudioClient Client;
+        public int HResult = unchecked((int)0x80004005);
+        public void ActivateCompleted(IActivateAudioInterfaceAsyncOperation op)
+        {
+            try
+            {
+                int hr; object obj;
+                int opHr = op.GetActivateResult(out hr, out obj);
+                HResult = (opHr == 0) ? hr : opHr;
+                Client = obj as IAudioClient;
+            }
+            catch (Exception ex) { HResult = Marshal.GetHRForException(ex); }
+            finally { Done.Set(); }
+        }
+    }
+
+    [DllImport("mmdevapi.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern int ActivateAudioInterfaceAsync(
+        [MarshalAs(UnmanagedType.LPWStr)] string deviceInterfacePath,
+        [MarshalAs(UnmanagedType.LPStruct)] Guid riid,
+        IntPtr activationParams,
+        IActivateAudioInterfaceCompletionHandler completionHandler,
+        out IActivateAudioInterfaceAsyncOperation activationOperation);
+
+    [DllImport("ole32.dll")]
+    private static extern int CoInitializeEx(IntPtr reserved, int coInit);
+
+    private static volatile bool _stop = false;
+    private static bool _savedMuteValid = false;
+    private static bool _savedMute = false;
+    private static string _origDevId = null;
+    private static bool _switchedVirtual = false;
+
+    private static IMMDeviceEnumerator Enumerator()
+    {
+        return (IMMDeviceEnumerator)Activator.CreateInstance(Type.GetTypeFromCLSID(CLSID_MMDeviceEnumerator));
+    }
+
+    private static void SetDefaultEndpoint(string id)
+    {
+        if (string.IsNullOrEmpty(id)) return;
+        try
+        {
+            IPolicyConfig cfg = (IPolicyConfig)Activator.CreateInstance(Type.GetTypeFromCLSID(CLSID_PolicyConfig));
+            cfg.SetDefaultEndpoint(id, 0); cfg.SetDefaultEndpoint(id, 1); cfg.SetDefaultEndpoint(id, 2);
+        }
+        catch { }
+    }
+
+    private static string ReadName(IMMDevice dev)
+    {
+        try
+        {
+            IPropertyStore ps;
+            if (dev.OpenPropertyStore(0, out ps) != 0 || ps == null) return "";
+            IntPtr pk = Marshal.AllocHGlobal(20);
+            IntPtr pv = Marshal.AllocHGlobal(24);
+            try
+            {
+                Marshal.Copy(new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0").ToByteArray(), 0, pk, 16);
+                Marshal.WriteInt32(pk, 16, 14);
+                for (int i = 0; i < 24; i++) Marshal.WriteByte(pv, i, 0);
+                if (ps.GetValue(pk, pv) == 0 && Marshal.ReadInt16(pv, 0) == 31)
+                {
+                    IntPtr ptr = Marshal.ReadIntPtr(pv, 8);
+                    if (ptr != IntPtr.Zero) return Marshal.PtrToStringUni(ptr) ?? "";
+                }
+            }
+            finally { Marshal.FreeHGlobal(pk); Marshal.FreeHGlobal(pv); }
+        }
+        catch { }
+        return "";
+    }
+
+    private static void ApplyMute(bool mute)
+    {
+        try
+        {
+            IMMDeviceEnumerator en = Enumerator();
+            IMMDevice defEp;
+            if (en.GetDefaultAudioEndpoint(0, 1, out defEp) == 0 && defEp != null)
+            {
+                if (_origDevId == null) defEp.GetId(out _origDevId);
+                if (mute)
+                {
+                    IMMDeviceCollection col;
+                    if (en.EnumAudioEndpoints(0, 1, out col) == 0 && col != null)
+                    {
+                        uint cnt; col.GetCount(out cnt);
+                        string[] keys = new string[] { "cable input", "vb-audio", "steam streaming", "voicemeeter", "virtual audio" };
+                        for (uint i = 0; i < cnt; i++)
+                        {
+                            IMMDevice d; if (col.Item(i, out d) != 0 || d == null) continue;
+                            string n = ReadName(d).ToLowerInvariant();
+                            for (int k = 0; k < keys.Length; k++)
+                            {
+                                if (n.Contains(keys[k]))
+                                {
+                                    string vid;
+                                    if (d.GetId(out vid) == 0 && !string.IsNullOrEmpty(vid) && vid != _origDevId)
+                                    {
+                                        SetDefaultEndpoint(vid);
+                                        _switchedVirtual = true;
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Guid iidVol = IID_IAudioEndpointVolume;
+                object obj;
+                if (defEp.Activate(ref iidVol, 23, IntPtr.Zero, out obj) == 0 && obj != null)
+                {
+                    IAudioEndpointVolume vol = (IAudioEndpointVolume)obj;
+                    if (!_savedMuteValid)
+                    {
+                        bool prev;
+                        if (vol.GetMute(out prev) == 0) { _savedMute = prev; _savedMuteValid = true; }
+                    }
+                    Guid ctx = Guid.Empty;
+                    vol.SetMute(mute, ref ctx);
+                }
+            }
+        }
+        catch { }
+    }
+
+    private static void Restore()
+    {
+        try
+        {
+            if (_switchedVirtual && !string.IsNullOrEmpty(_origDevId)) { SetDefaultEndpoint(_origDevId); _switchedVirtual = false; }
+            if (_savedMuteValid)
+            {
+                IMMDevice ep;
+                if (Enumerator().GetDefaultAudioEndpoint(0, 1, out ep) == 0 && ep != null)
+                {
+                    Guid iidVol = IID_IAudioEndpointVolume; object obj;
+                    if (ep.Activate(ref iidVol, 23, IntPtr.Zero, out obj) == 0 && obj != null)
+                    {
+                        Guid ctx = Guid.Empty;
+                        ((IAudioEndpointVolume)obj).SetMute(_savedMute, ref ctx);
+                    }
+                }
+                _savedMuteValid = false;
+            }
+        }
+        catch { }
+    }
+
+    [MTAThread]
+    private static int Main(string[] args)
+    {
+        bool mute = args != null && args.Length > 0 && args[0] == "--mute";
+        CoInitializeEx(IntPtr.Zero, 0);
+        Thread stdinWatcher = new Thread(delegate()
+        {
+            try { while (Console.In.Read() != -1) { } } catch { }
+            _stop = true;
+        });
+        stdinWatcher.IsBackground = true;
+        stdinWatcher.Start();
+
+        try
+        {
+            ApplyMute(mute);
+            IAudioClient client = null;
+            bool isPcm24kMono = false;
+            if (!_switchedVirtual)
+            {
+                IntPtr pp = Marshal.AllocHGlobal(12);
+                IntPtr pv = Marshal.AllocHGlobal(24);
+                IntPtr wf = Marshal.AllocHGlobal(18);
+                try
+                {
+                    Marshal.WriteInt32(pp, 0, 1);
+                    Marshal.WriteInt32(pp, 4, Process.GetCurrentProcess().Id);
+                    Marshal.WriteInt32(pp, 8, 1);
+                    for (int i = 0; i < 24; i++) Marshal.WriteByte(pv, i, 0);
+                    Marshal.WriteInt16(pv, 0, 65);
+                    Marshal.WriteInt32(pv, 8, 12);
+                    Marshal.WriteIntPtr(pv, IntPtr.Size == 8 ? 16 : 12, pp);
+                    ActivationHandler h = new ActivationHandler();
+                    IActivateAudioInterfaceAsyncOperation op;
+                    if (ActivateAudioInterfaceAsync("VAD\\\\Process_Loopback", IID_IAudioClient, pv, h, out op) == 0 && h.Done.Wait(2500) && h.HResult == 0 && h.Client != null)
+                    {
+                        Marshal.WriteInt16(wf, 0, 1); Marshal.WriteInt16(wf, 2, 1);
+                        Marshal.WriteInt32(wf, 4, 24000); Marshal.WriteInt32(wf, 8, 48000);
+                        Marshal.WriteInt16(wf, 12, 2); Marshal.WriteInt16(wf, 14, 16); Marshal.WriteInt16(wf, 16, 0);
+                        if (h.Client.Initialize(0, 0x00020000, 2000000, 0, wf, IntPtr.Zero) == 0)
+                        {
+                            client = h.Client; isPcm24kMono = true;
+                        }
+                    }
+                }
+                catch { }
+                finally { Marshal.FreeHGlobal(pp); Marshal.FreeHGlobal(pv); Marshal.FreeHGlobal(wf); }
+            }
+
+            int srcRate = 24000, srcCh = 1, srcBits = 16;
+            bool srcFloat = false;
+            IntPtr mixPtr = IntPtr.Zero;
+            if (client == null)
+            {
+                IMMDevice ep;
+                if (Enumerator().GetDefaultAudioEndpoint(0, 1, out ep) != 0 || ep == null) return 2;
+                Guid iid = IID_IAudioClient; object obj;
+                if (ep.Activate(ref iid, 23, IntPtr.Zero, out obj) != 0 || obj == null) return 3;
+                client = (IAudioClient)obj;
+                if (client.GetMixFormat(out mixPtr) != 0 || mixPtr == IntPtr.Zero) return 4;
+                short tag = Marshal.ReadInt16(mixPtr, 0);
+                srcCh = Math.Max(1, (int)Marshal.ReadInt16(mixPtr, 2));
+                srcRate = Math.Max(8000, Marshal.ReadInt32(mixPtr, 4));
+                srcBits = Math.Max(8, (int)Marshal.ReadInt16(mixPtr, 14));
+                if (tag == 3) srcFloat = true;
+                else if (tag == unchecked((short)0xFFFE))
+                {
+                    byte[] sb = new byte[16];
+                    Marshal.Copy(IntPtr.Add(mixPtr, 24), sb, 0, 16);
+                    srcFloat = new Guid(sb).Equals(KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+                }
+                if (client.Initialize(0, 0x00020000, 1000000, 0, mixPtr, IntPtr.Zero) != 0) return 5;
+            }
+            Guid iidCap = IID_IAudioCaptureClient; object capObj;
+            if (client.GetService(ref iidCap, out capObj) != 0 || capObj == null) return 6;
+            IAudioCaptureClient cap = (IAudioCaptureClient)capObj;
+            if (client.Start() != 0) return 7;
+            Stream stdout = Console.OpenStandardOutput();
+            double acc = 0.0, step = (double)srcRate / 24000.0;
+            byte[] outBuf = new byte[1920];
+            int outCount = 0;
+
+            while (!_stop)
+            {
+                uint pkt = 0;
+                if (cap.GetNextPacketSize(out pkt) != 0) break;
+                if (pkt == 0) { Thread.Sleep(10); continue; }
+                while (!_stop && pkt > 0)
+                {
+                    IntPtr dp; uint nf, fl; ulong dp0, qp0;
+                    if (cap.GetBuffer(out dp, out nf, out fl, out dp0, out qp0) != 0) break;
+                    try
+                    {
+                        if ((fl & 0x2) == 0 && nf > 0 && dp != IntPtr.Zero)
+                        {
+                            if (isPcm24kMono)
+                            {
+                                byte[] raw = new byte[nf * 2];
+                                Marshal.Copy(dp, raw, 0, raw.Length);
+                                for (int i = 0; i < (int)nf; i++)
+                                {
+                                    outBuf[outCount++] = raw[i * 2];
+                                    outBuf[outCount++] = raw[i * 2 + 1];
+                                    if (outCount == 1920) { stdout.Write(outBuf, 0, 1920); stdout.Flush(); outCount = 0; }
+                                }
+                            }
+                            else
+                            {
+                                int ba = (srcBits / 8) * srcCh;
+                                byte[] raw = new byte[nf * ba];
+                                Marshal.Copy(dp, raw, 0, raw.Length);
+                                float[] mono = new float[nf];
+                                for (int f = 0; f < (int)nf; f++)
+                                {
+                                    float sum = 0f; int bo = f * ba;
+                                    for (int c = 0; c < srcCh; c++)
+                                    {
+                                        int off = bo + c * (srcBits / 8);
+                                        if (srcFloat && srcBits == 32) sum += BitConverter.ToSingle(raw, off);
+                                        else if (srcBits == 16) sum += BitConverter.ToInt16(raw, off) / 32768f;
+                                        else if (srcBits == 32) sum += BitConverter.ToInt32(raw, off) / 2147483648f;
+                                    }
+                                    mono[f] = sum / srcCh;
+                                }
+                                while (acc < nf)
+                                {
+                                    float s = mono[(int)acc];
+                                    if (s > 1f) s = 1f; if (s < -1f) s = -1f;
+                                    short sv = (short)(s < 0f ? s * 32768f : s * 32767f);
+                                    outBuf[outCount++] = (byte)(sv & 0xFF);
+                                    outBuf[outCount++] = (byte)((sv >> 8) & 0xFF);
+                                    if (outCount == 1920) { stdout.Write(outBuf, 0, 1920); stdout.Flush(); outCount = 0; }
+                                    acc += step;
+                                }
+                                acc -= nf;
+                            }
+                        }
+                    }
+                    finally { cap.ReleaseBuffer(nf); }
+                    if (cap.GetNextPacketSize(out pkt) != 0) break;
+                }
+            }
+            try { client.Stop(); } catch { }
+            if (mixPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(mixPtr);
+        }
+        finally { Restore(); }
+        return 0;
+    }
+}
+"""
+
+
+class AudioStreamer:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._running = False
+        self._mute_pc = True
+        self._thread = None
+        self._proc = None
+        self._queue: queue.Queue = queue.Queue(maxsize=48)
+        self._prev_sink = None
+        self._null_module_id = None
+        self._device_label = "PC Audio"
+        self._last_error = None
+        self._win_helper_exe = None
+
+    def _run_pactl(self, *cmd_args) -> str:
+        try:
+            res = subprocess.run(["pactl", *cmd_args], capture_output=True, text=True, timeout=3)
+            return (res.stdout or "").strip() if res.returncode == 0 else ""
+        except Exception:
+            return ""
+
+    def _move_sink_inputs(self, sink_name: str):
+        if not sink_name:
+            return
+        out = self._run_pactl("list", "short", "sink-inputs")
+        for line in out.splitlines():
+            parts = line.split()
+            if parts and parts[0].isdigit():
+                self._run_pactl("move-sink-input", parts[0], sink_name)
+
+    def _cleanup_linux_sink(self):
+        try:
+            if self._prev_sink:
+                self._move_sink_inputs(self._prev_sink)
+                self._run_pactl("set-default-sink", self._prev_sink)
+        except Exception:
+            pass
+        try:
+            if self._null_module_id:
+                self._run_pactl("unload-module", str(self._null_module_id))
+        except Exception:
+            pass
+        self._null_module_id = None
+        self._prev_sink = None
+
+    def _ensure_win_helper(self) -> str | None:
+        if self._win_helper_exe and os.path.isfile(self._win_helper_exe):
+            return self._win_helper_exe
+        windir = os.environ.get("WINDIR", "C:/Windows")
+        csc = None
+        for fw in ("Framework64", "Framework"):
+            cand = os.path.join(windir, "Microsoft.NET", fw, "v4.0.30319", "csc.exe")
+            if os.path.isfile(cand):
+                csc = cand
+                break
+        if not csc:
+            return None
+        tmp_dir = Path(tempfile.gettempdir()) / "jarvis_audio"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        cs_path = tmp_dir / "jarvis_audio_helper.cs"
+        exe_path = tmp_dir / "jarvis_audio_helper.exe"
+        cs_path.write_text(_WIN_AUDIO_CS, encoding="utf-8")
+        res = subprocess.run([csc, "/nologo", "/target:exe", "/optimize+", f"/out:{exe_path}", str(cs_path)], capture_output=True, text=True, timeout=20)
+        if res.returncode == 0 and exe_path.is_file():
+            self._win_helper_exe = str(exe_path)
+            return self._win_helper_exe
+        return None
+
+    def _enqueue_pcm(self, chunk: bytes):
+        if len(chunk) < 2:
+            return
+        usable = len(chunk) - (len(chunk) % 2)
+        samples = struct.unpack(f"<{usable // 2}h", chunk[:usable])
+        if not any(s >= 6 or s <= -6 for s in samples):
+            return
+        try:
+            self._queue.put_nowait(chunk[:usable])
+        except queue.Full:
+            try:
+                self._queue.get_nowait()
+                self._queue.put_nowait(chunk[:usable])
+            except Exception:
+                pass
+
+    def _worker_linux(self):
+        try:
+            if not shutil.which("parec") or not shutil.which("pactl"):
+                self._last_error = "Linuxda parec/pactl (pulseaudio-utils) topilmadi"
+                self._running = False
+                return
+            self._prev_sink = self._run_pactl("get-default-sink")
+            source_dev = f"{self._prev_sink}.monitor" if self._prev_sink else "@DEFAULT_MONITOR@"
+            if self._mute_pc:
+                existing = self._run_pactl("list", "short", "modules")
+                for line in existing.splitlines():
+                    if "sink_name=jarvis_remote_speaker" in line:
+                        mod_id = line.split()[0]
+                        if mod_id.isdigit():
+                            self._run_pactl("unload-module", mod_id)
+                mod = self._run_pactl(
+                    "load-module", "module-null-sink",
+                    "sink_name=jarvis_remote_speaker",
+                    "sink_properties=device.description=Jarvis_Remote_Speaker",
+                )
+                if mod.isdigit():
+                    self._null_module_id = mod
+                    self._run_pactl("set-default-sink", "jarvis_remote_speaker")
+                    self._move_sink_inputs("jarvis_remote_speaker")
+                    source_dev = "jarvis_remote_speaker.monitor"
+                    self._device_label = "PulseAudio Virtual Sink (Karnay o'chiq)"
+            else:
+                self._device_label = self._prev_sink or "Linux Audio"
+
+            proc = subprocess.Popen(
+                ["parec", "--format=s16le", "--rate=24000", "--channels=1", "--latency-msec=40", f"--device={source_dev}"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            self._proc = proc
+            last_move = time.monotonic()
+            while self._running and proc.poll() is None:
+                data = proc.stdout.read(1920) if proc.stdout else b""
+                if not data:
+                    break
+                self._enqueue_pcm(data)
+                if self._mute_pc and (time.monotonic() - last_move) >= 1.2:
+                    self._move_sink_inputs("jarvis_remote_speaker")
+                    last_move = time.monotonic()
+        except Exception as exc:
+            self._last_error = str(exc)
+        finally:
+            self._terminate_proc()
+            self._cleanup_linux_sink()
+            self._running = False
+
+    def _worker_windows(self):
+        try:
+            exe = self._ensure_win_helper()
+            if not exe:
+                self._last_error = "Windows audio helper (.NET csc.exe) topilmadi"
+                self._running = False
+                return
+            args = [exe, "--mute"] if self._mute_pc else [exe]
+            proc = subprocess.Popen(
+                args,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            self._proc = proc
+            self._device_label = "Windows Audio (Karnay o'chiq)" if self._mute_pc else "Windows Audio"
+            while self._running and proc.poll() is None:
+                data = proc.stdout.read(1920) if proc.stdout else b""
+                if not data:
+                    break
+                self._enqueue_pcm(data)
+        except Exception as exc:
+            self._last_error = str(exc)
+        finally:
+            self._terminate_proc()
+            self._running = False
+
+    def _terminate_proc(self):
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=1.2)
+            except Exception:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+
+    def configure(self, enabled: bool, mute_pc: bool) -> dict:
+        with self._lock:
+            restart_needed = self._running and (self._mute_pc != mute_pc)
+            if not enabled or restart_needed:
+                self._stop_locked()
+            self._mute_pc = mute_pc
+            if enabled and not self._running:
+                self._last_error = None
+                self._running = True
+                target = self._worker_windows if os.name == "nt" else self._worker_linux
+                self._thread = threading.Thread(target=target, daemon=True)
+                self._thread.start()
+        if enabled:
+            time.sleep(0.18)
+        return self.status()
+
+    def _stop_locked(self):
+        self._running = False
+        self._terminate_proc()
+        t = self._thread
+        self._thread = None
+        if t is not None and t is not threading.current_thread():
+            t.join(timeout=1.5)
+        if os.name != "nt":
+            self._cleanup_linux_sink()
+
+    def stop(self):
+        with self._lock:
+            self._stop_locked()
+
+    def pop_chunk(self) -> bytes | None:
+        try:
+            return self._queue.get_nowait()
+        except queue.Empty:
+            return None
+
+    def status(self) -> dict:
+        return {
+            "audioReady": True,
+            "audioStreaming": self._running,
+            "speakerMuted": self._running and self._mute_pc,
+            "audioDevice": self._device_label,
+            "audioError": self._last_error,
+        }
+
+
+AUDIO_STREAMER = AudioStreamer()
+atexit.register(AUDIO_STREAMER.stop)
+
+
 class ShutdownRequested(Exception):
     pass
 
@@ -855,6 +1503,7 @@ async def connect_once():
             "username": getpass.getuser(),
             "screenWidth": int(w),
             "screenHeight": int(h),
+            "audioReady": True,
         }
         await ws.send(json.dumps(hello))
         print("Connected! Streaming live screen & listening for MCP commands...")
@@ -902,6 +1551,7 @@ async def connect_once():
                     req_id = msg.get("requestId")
                     tool_name = msg.get("tool", "")
                     if tool_name == "agent_disconnect":
+                        AUDIO_STREAMER.stop()
                         await ws.send(json.dumps({
                             "type": "agent:result",
                             "requestId": req_id,
@@ -926,7 +1576,24 @@ async def connect_once():
                             "error": str(exc),
                         }))
 
-        await asyncio.gather(send_frames(), recv_commands())
+        async def send_audio():
+            while True:
+                chunk = AUDIO_STREAMER.pop_chunk()
+                if chunk:
+                    await ws.send(json.dumps({
+                        "type": "agent:audio",
+                        "data": base64.b64encode(chunk).decode("ascii"),
+                        "sampleRate": 24000,
+                        "channels": 1,
+                        "timestamp": int(time.time() * 1000),
+                    }))
+                else:
+                    await asyncio.sleep(0.015)
+
+        try:
+            await asyncio.gather(send_frames(), send_audio(), recv_commands())
+        finally:
+            AUDIO_STREAMER.stop()
 
 
 async def main():

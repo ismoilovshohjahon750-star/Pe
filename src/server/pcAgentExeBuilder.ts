@@ -1167,6 +1167,648 @@ namespace JarvisPcAgent
         }
     }
 
+    internal static class WasapiAudioBridge
+    {
+        private static readonly Guid IID_IMMDeviceEnumerator = new Guid("A95664D2-9614-4F35-A746-DE8DB63617E6");
+        private static readonly Guid CLSID_MMDeviceEnumerator = new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E");
+        private static readonly Guid CLSID_PolicyConfig = new Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9");
+        private static readonly Guid IID_IAudioClient = new Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2");
+        private static readonly Guid IID_IAudioCaptureClient = new Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317");
+        private static readonly Guid IID_IAudioEndpointVolume = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
+        private static readonly Guid KSDATAFORMAT_SUBTYPE_IEEE_FLOAT = new Guid("00000003-0000-0010-8000-00AA00389B71");
+
+        [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDeviceEnumerator
+        {
+            int EnumAudioEndpoints(int flow, int stateMask, out IMMDeviceCollection devices);
+            int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice endpoint);
+        }
+
+        [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDeviceCollection
+        {
+            int GetCount(out uint count);
+            int Item(uint index, out IMMDevice device);
+        }
+
+        [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IMMDevice
+        {
+            int Activate(ref Guid iid, int ctx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object obj);
+            int OpenPropertyStore(int access, out IPropertyStore props);
+            int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+        }
+
+        [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IPropertyStore
+        {
+            int GetCount(out uint count);
+            int GetAt(uint idx, IntPtr key);
+            int GetValue(IntPtr key, IntPtr propVar);
+        }
+
+        [ComImport, Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioClient
+        {
+            int Initialize(int mode, int flags, long bufDur, long periodicity, IntPtr format, IntPtr sessionGuid);
+            void _S1();
+            void _S2();
+            void _S3();
+            void _S4();
+            int GetMixFormat(out IntPtr format);
+            void _S6();
+            int Start();
+            int Stop();
+            void _S9();
+            void _S10();
+            int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object service);
+        }
+
+        [ComImport, Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioCaptureClient
+        {
+            int GetBuffer(out IntPtr data, out uint frames, out uint flags, out ulong devPos, out ulong qpcPos);
+            int ReleaseBuffer(uint frames);
+            int GetNextPacketSize(out uint frames);
+        }
+
+        [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAudioEndpointVolume
+        {
+            void _V0(); void _V1(); void _V2(); void _V3(); void _V4(); void _V5();
+            void _V6(); void _V7(); void _V8(); void _V9(); void _V10();
+            int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid ctx);
+            int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+        }
+
+        [ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IPolicyConfig
+        {
+            void _P0(); void _P1(); void _P2(); void _P3(); void _P4();
+            void _P5(); void _P6(); void _P7(); void _P8(); void _P9();
+            int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string devId, int role);
+        }
+
+        [ComImport, Guid("72A22D78-CDE4-431D-B8CC-843A71199B6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IActivateAudioInterfaceAsyncOperation
+        {
+            [PreserveSig]
+            int GetActivateResult(out int hr, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+        }
+
+        [ComImport, Guid("41D949AB-9862-444A-80F6-C261334DA5EB"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IActivateAudioInterfaceCompletionHandler
+        {
+            void ActivateCompleted(IActivateAudioInterfaceAsyncOperation op);
+        }
+
+        [ComImport, Guid("94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IAgileObject
+        {
+        }
+
+        [ComVisible(true)]
+        private sealed class ActivationHandler : IActivateAudioInterfaceCompletionHandler, IAgileObject
+        {
+            public ManualResetEventSlim Done = new ManualResetEventSlim(false);
+            public IAudioClient Client;
+            public int HResult = unchecked((int)0x80004005);
+
+            public void ActivateCompleted(IActivateAudioInterfaceAsyncOperation op)
+            {
+                try
+                {
+                    int hr;
+                    object obj;
+                    int opHr = op.GetActivateResult(out hr, out obj);
+                    HResult = (opHr == 0) ? hr : opHr;
+                    Client = obj as IAudioClient;
+                }
+                catch (Exception ex)
+                {
+                    HResult = Marshal.GetHRForException(ex);
+                }
+                finally
+                {
+                    Done.Set();
+                }
+            }
+        }
+
+        [DllImport("mmdevapi.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+        private static extern int ActivateAudioInterfaceAsync(
+            [MarshalAs(UnmanagedType.LPWStr)] string deviceInterfacePath,
+            [MarshalAs(UnmanagedType.LPStruct)] Guid riid,
+            IntPtr activationParams,
+            IActivateAudioInterfaceCompletionHandler completionHandler,
+            out IActivateAudioInterfaceAsyncOperation activationOperation);
+
+        [DllImport("ole32.dll")]
+        private static extern int CoInitializeEx(IntPtr reserved, int coInit);
+
+        [DllImport("ole32.dll")]
+        private static extern void CoUninitialize();
+
+        private static readonly object StateLock = new object();
+        private static volatile bool _running = false;
+        private static volatile bool _muteRequested = true;
+        private static Thread _thread;
+        private static bool _savedMuteValid = false;
+        private static bool _savedMuteValue = false;
+        private static string _originalEndpointId = null;
+        private static bool _switchedToVirtual = false;
+        private static string _deviceLabel = "Windows Audio";
+        private static string _lastError = null;
+        private static Action<byte[], int, int> _chunkCallback;
+
+        public static Dictionary<string, object> Configure(bool enabled, bool mutePcSpeaker, Action<byte[], int, int> onChunk)
+        {
+            lock (StateLock)
+            {
+                _chunkCallback = onChunk;
+                _muteRequested = mutePcSpeaker;
+                if (!enabled)
+                {
+                    StopInternal();
+                    return BuildStatusDict();
+                }
+                if (_running)
+                {
+                    ApplySpeakerIsolation(_muteRequested);
+                    return BuildStatusDict();
+                }
+                _lastError = null;
+                _running = true;
+                _thread = new Thread(CaptureLoop);
+                _thread.IsBackground = true;
+                _thread.SetApartmentState(ApartmentState.MTA);
+                _thread.Start();
+            }
+            Thread.Sleep(180);
+            lock (StateLock)
+            {
+                return BuildStatusDict();
+            }
+        }
+
+        public static void Stop()
+        {
+            lock (StateLock)
+            {
+                StopInternal();
+            }
+        }
+
+        private static void StopInternal()
+        {
+            _running = false;
+            Thread t = _thread;
+            _thread = null;
+            if (t != null && t != Thread.CurrentThread)
+            {
+                try { t.Join(1200); } catch { }
+            }
+            RestoreAudioOutput();
+        }
+
+        private static Dictionary<string, object> BuildStatusDict()
+        {
+            Dictionary<string, object> d = new Dictionary<string, object>();
+            d["audioReady"] = true;
+            d["audioStreaming"] = _running;
+            d["speakerMuted"] = _running && _muteRequested;
+            d["audioDevice"] = _deviceLabel;
+            d["audioError"] = _lastError;
+            return d;
+        }
+
+        private static IMMDeviceEnumerator CreateEnumerator()
+        {
+            Type t = Type.GetTypeFromCLSID(CLSID_MMDeviceEnumerator);
+            return (IMMDeviceEnumerator)Activator.CreateInstance(t);
+        }
+
+        private static string ReadFriendlyName(IMMDevice dev)
+        {
+            try
+            {
+                IPropertyStore props;
+                if (dev.OpenPropertyStore(0, out props) != 0 || props == null) return "Speakers";
+                IntPtr pKey = Marshal.AllocHGlobal(20);
+                IntPtr pVar = Marshal.AllocHGlobal(24);
+                try
+                {
+                    byte[] g = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0").ToByteArray();
+                    Marshal.Copy(g, 0, pKey, 16);
+                    Marshal.WriteInt32(pKey, 16, 14);
+                    for (int i = 0; i < 24; i++) Marshal.WriteByte(pVar, i, 0);
+                    if (props.GetValue(pKey, pVar) == 0)
+                    {
+                        short vt = Marshal.ReadInt16(pVar, 0);
+                        if (vt == 31)
+                        {
+                            IntPtr strPtr = Marshal.ReadIntPtr(pVar, 8);
+                            if (strPtr != IntPtr.Zero) return Marshal.PtrToStringUni(strPtr) ?? "Speakers";
+                        }
+                    }
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(pKey);
+                    Marshal.FreeHGlobal(pVar);
+                }
+            }
+            catch { }
+            return "Speakers";
+        }
+
+        private static void SetDefaultPlayback(string deviceId)
+        {
+            if (string.IsNullOrEmpty(deviceId)) return;
+            try
+            {
+                Type t = Type.GetTypeFromCLSID(CLSID_PolicyConfig);
+                IPolicyConfig cfg = (IPolicyConfig)Activator.CreateInstance(t);
+                cfg.SetDefaultEndpoint(deviceId, 0);
+                cfg.SetDefaultEndpoint(deviceId, 1);
+                cfg.SetDefaultEndpoint(deviceId, 2);
+            }
+            catch { }
+        }
+
+        private static string FindVirtualPlaybackDeviceId(IMMDeviceEnumerator en)
+        {
+            try
+            {
+                IMMDeviceCollection col;
+                if (en.EnumAudioEndpoints(0, 1, out col) != 0 || col == null) return null;
+                uint count;
+                if (col.GetCount(out count) != 0) return null;
+                string[] keys = new string[] { "cable input", "vb-audio", "steam streaming", "voicemeeter", "virtual audio", "blackhole" };
+                for (uint i = 0; i < count; i++)
+                {
+                    IMMDevice d;
+                    if (col.Item(i, out d) != 0 || d == null) continue;
+                    string name = ReadFriendlyName(d).ToLowerInvariant();
+                    for (int k = 0; k < keys.Length; k++)
+                    {
+                        if (name.Contains(keys[k]))
+                        {
+                            string id;
+                            if (d.GetId(out id) == 0 && !string.IsNullOrEmpty(id)) return id;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static void SetPhysicalMute(bool mute)
+        {
+            try
+            {
+                IMMDeviceEnumerator en = CreateEnumerator();
+                IMMDevice ep;
+                if (en.GetDefaultAudioEndpoint(0, 1, out ep) != 0 || ep == null) return;
+                Guid iid = IID_IAudioEndpointVolume;
+                object obj;
+                if (ep.Activate(ref iid, 23, IntPtr.Zero, out obj) == 0 && obj != null)
+                {
+                    IAudioEndpointVolume vol = (IAudioEndpointVolume)obj;
+                    if (!_savedMuteValid)
+                    {
+                        bool prev;
+                        if (vol.GetMute(out prev) == 0)
+                        {
+                            _savedMuteValue = prev;
+                            _savedMuteValid = true;
+                        }
+                    }
+                    Guid ctx = Guid.Empty;
+                    vol.SetMute(mute, ref ctx);
+                }
+            }
+            catch { }
+        }
+
+        private static void ApplySpeakerIsolation(bool mute)
+        {
+            try
+            {
+                IMMDeviceEnumerator en = CreateEnumerator();
+                if (_originalEndpointId == null)
+                {
+                    IMMDevice defEp;
+                    if (en.GetDefaultAudioEndpoint(0, 1, out defEp) == 0 && defEp != null)
+                    {
+                        string id;
+                        if (defEp.GetId(out id) == 0) _originalEndpointId = id;
+                        _deviceLabel = ReadFriendlyName(defEp);
+                    }
+                }
+                string virtId = FindVirtualPlaybackDeviceId(en);
+                if (mute && !string.IsNullOrEmpty(virtId) && virtId != _originalEndpointId)
+                {
+                    SetDefaultPlayback(virtId);
+                    _switchedToVirtual = true;
+                    _deviceLabel = "Virtual Sink (Karnay o'chiq)";
+                    return;
+                }
+                if (!mute && _switchedToVirtual && !string.IsNullOrEmpty(_originalEndpointId))
+                {
+                    SetDefaultPlayback(_originalEndpointId);
+                    _switchedToVirtual = false;
+                }
+                SetPhysicalMute(mute);
+            }
+            catch { }
+        }
+
+        private static void RestoreAudioOutput()
+        {
+            try
+            {
+                if (_switchedToVirtual && !string.IsNullOrEmpty(_originalEndpointId))
+                {
+                    SetDefaultPlayback(_originalEndpointId);
+                    _switchedToVirtual = false;
+                }
+                if (_savedMuteValid)
+                {
+                    IMMDeviceEnumerator en = CreateEnumerator();
+                    IMMDevice ep;
+                    if (en.GetDefaultAudioEndpoint(0, 1, out ep) == 0 && ep != null)
+                    {
+                        Guid iid = IID_IAudioEndpointVolume;
+                        object obj;
+                        if (ep.Activate(ref iid, 23, IntPtr.Zero, out obj) == 0 && obj != null)
+                        {
+                            Guid ctx = Guid.Empty;
+                            ((IAudioEndpointVolume)obj).SetMute(_savedMuteValue, ref ctx);
+                        }
+                    }
+                    _savedMuteValid = false;
+                }
+                _originalEndpointId = null;
+            }
+            catch { }
+        }
+
+        private static IAudioClient TryCreateProcessLoopbackClient(out bool isPcm24kMono)
+        {
+            isPcm24kMono = false;
+            IntPtr pParams = IntPtr.Zero;
+            IntPtr pProp = IntPtr.Zero;
+            IntPtr pWfx = IntPtr.Zero;
+            try
+            {
+                pParams = Marshal.AllocHGlobal(12);
+                Marshal.WriteInt32(pParams, 0, 1); // PROCESS_LOOPBACK
+                Marshal.WriteInt32(pParams, 4, Process.GetCurrentProcess().Id);
+                Marshal.WriteInt32(pParams, 8, 1); // EXCLUDE own process tree
+
+                pProp = Marshal.AllocHGlobal(24);
+                for (int i = 0; i < 24; i++) Marshal.WriteByte(pProp, i, 0);
+                Marshal.WriteInt16(pProp, 0, 65); // VT_BLOB
+                Marshal.WriteInt32(pProp, 8, 12);
+                Marshal.WriteIntPtr(pProp, IntPtr.Size == 8 ? 16 : 12, pParams);
+
+                ActivationHandler handler = new ActivationHandler();
+                IActivateAudioInterfaceAsyncOperation op;
+                int hr = ActivateAudioInterfaceAsync("VAD\\\\Process_Loopback", IID_IAudioClient, pProp, handler, out op);
+                if (hr != 0 || !handler.Done.Wait(2500) || handler.HResult != 0 || handler.Client == null)
+                {
+                    return null;
+                }
+
+                pWfx = Marshal.AllocHGlobal(18);
+                Marshal.WriteInt16(pWfx, 0, 1);      // WAVE_FORMAT_PCM
+                Marshal.WriteInt16(pWfx, 2, 1);      // Mono
+                Marshal.WriteInt32(pWfx, 4, 24000);  // 24000 Hz
+                Marshal.WriteInt32(pWfx, 8, 48000);  // AvgBytesPerSec
+                Marshal.WriteInt16(pWfx, 12, 2);     // BlockAlign
+                Marshal.WriteInt16(pWfx, 14, 16);    // BitsPerSample
+                Marshal.WriteInt16(pWfx, 16, 0);     // cbSize
+
+                int initHr = handler.Client.Initialize(0, 0x00020000, 2000000, 0, pWfx, IntPtr.Zero);
+                if (initHr != 0) return null;
+                isPcm24kMono = true;
+                return handler.Client;
+            }
+            catch
+            {
+                return null;
+            }
+            finally
+            {
+                if (pParams != IntPtr.Zero) Marshal.FreeHGlobal(pParams);
+                if (pProp != IntPtr.Zero) Marshal.FreeHGlobal(pProp);
+                if (pWfx != IntPtr.Zero) Marshal.FreeHGlobal(pWfx);
+            }
+        }
+
+        private static void CaptureLoop()
+        {
+            CoInitializeEx(IntPtr.Zero, 0);
+            IAudioClient client = null;
+            IntPtr mixFormatPtr = IntPtr.Zero;
+            try
+            {
+                ApplySpeakerIsolation(_muteRequested);
+
+                bool isPcm24kMono = false;
+                if (!_switchedToVirtual)
+                {
+                    client = TryCreateProcessLoopbackClient(out isPcm24kMono);
+                }
+
+                int srcRate = 24000;
+                int srcChannels = 1;
+                int srcBits = 16;
+                bool srcFloat = false;
+
+                if (client == null)
+                {
+                    IMMDeviceEnumerator en = CreateEnumerator();
+                    IMMDevice ep;
+                    if (en.GetDefaultAudioEndpoint(0, 1, out ep) != 0 || ep == null)
+                    {
+                        _lastError = "Audio chiqish qurilmasi topilmadi";
+                        _running = false;
+                        return;
+                    }
+                    Guid iidClient = IID_IAudioClient;
+                    object objClient;
+                    if (ep.Activate(ref iidClient, 23, IntPtr.Zero, out objClient) != 0 || objClient == null)
+                    {
+                        _lastError = "WASAPI AudioClient ochilmadi";
+                        _running = false;
+                        return;
+                    }
+                    client = (IAudioClient)objClient;
+                    if (client.GetMixFormat(out mixFormatPtr) != 0 || mixFormatPtr == IntPtr.Zero)
+                    {
+                        _lastError = "Audio format olinmadi";
+                        _running = false;
+                        return;
+                    }
+                    short tag = Marshal.ReadInt16(mixFormatPtr, 0);
+                    srcChannels = Math.Max(1, (int)Marshal.ReadInt16(mixFormatPtr, 2));
+                    srcRate = Math.Max(8000, Marshal.ReadInt32(mixFormatPtr, 4));
+                    srcBits = Math.Max(8, (int)Marshal.ReadInt16(mixFormatPtr, 14));
+                    if (tag == 3)
+                    {
+                        srcFloat = true;
+                    }
+                    else if (tag == unchecked((short)0xFFFE))
+                    {
+                        byte[] subBytes = new byte[16];
+                        Marshal.Copy(IntPtr.Add(mixFormatPtr, 24), subBytes, 0, 16);
+                        srcFloat = new Guid(subBytes).Equals(KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
+                    }
+                    if (client.Initialize(0, 0x00020000, 1000000, 0, mixFormatPtr, IntPtr.Zero) != 0)
+                    {
+                        _lastError = "WASAPI Loopback ishga tushmadi";
+                        _running = false;
+                        return;
+                    }
+                }
+
+                Guid iidCap = IID_IAudioCaptureClient;
+                object objCap;
+                if (client.GetService(ref iidCap, out objCap) != 0 || objCap == null)
+                {
+                    _lastError = "WASAPI CaptureClient xatosi";
+                    _running = false;
+                    return;
+                }
+                IAudioCaptureClient cap = (IAudioCaptureClient)objCap;
+                if (client.Start() != 0)
+                {
+                    _lastError = "Audio capture Start() xatosi";
+                    _running = false;
+                    return;
+                }
+
+                List<short> outSamples = new List<short>(1920);
+                double resampleAcc = 0.0;
+                double step = (double)srcRate / 24000.0;
+
+                while (_running && !_shutdownRequested)
+                {
+                    uint packetFrames = 0;
+                    if (cap.GetNextPacketSize(out packetFrames) != 0) break;
+                    if (packetFrames == 0)
+                    {
+                        Thread.Sleep(12);
+                        continue;
+                    }
+                    while (_running && packetFrames > 0)
+                    {
+                        IntPtr dataPtr;
+                        uint numFrames;
+                        uint flags;
+                        ulong devPos;
+                        ulong qpcPos;
+                        if (cap.GetBuffer(out dataPtr, out numFrames, out flags, out devPos, out qpcPos) != 0) break;
+                        try
+                        {
+                            bool silentFlag = (flags & 0x2) != 0;
+                            if (!silentFlag && numFrames > 0 && dataPtr != IntPtr.Zero)
+                            {
+                                if (isPcm24kMono)
+                                {
+                                    byte[] raw = new byte[numFrames * 2];
+                                    Marshal.Copy(dataPtr, raw, 0, raw.Length);
+                                    for (int i = 0; i < (int)numFrames; i++)
+                                    {
+                                        outSamples.Add(BitConverter.ToInt16(raw, i * 2));
+                                    }
+                                }
+                                else
+                                {
+                                    int blockAlign = (srcBits / 8) * srcChannels;
+                                    byte[] raw = new byte[numFrames * blockAlign];
+                                    Marshal.Copy(dataPtr, raw, 0, raw.Length);
+                                    float[] mono = new float[numFrames];
+                                    for (int f = 0; f < (int)numFrames; f++)
+                                    {
+                                        float sum = 0f;
+                                        int baseOff = f * blockAlign;
+                                        for (int c = 0; c < srcChannels; c++)
+                                        {
+                                            int off = baseOff + c * (srcBits / 8);
+                                            if (srcFloat && srcBits == 32)
+                                                sum += BitConverter.ToSingle(raw, off);
+                                            else if (srcBits == 16)
+                                                sum += BitConverter.ToInt16(raw, off) / 32768f;
+                                            else if (srcBits == 32)
+                                                sum += BitConverter.ToInt32(raw, off) / 2147483648f;
+                                        }
+                                        mono[f] = sum / srcChannels;
+                                    }
+                                    while (resampleAcc < numFrames)
+                                    {
+                                        int idx = (int)resampleAcc;
+                                        float s = mono[idx];
+                                        if (s > 1f) s = 1f;
+                                        if (s < -1f) s = -1f;
+                                        outSamples.Add((short)(s < 0f ? s * 32768f : s * 32767f));
+                                        resampleAcc += step;
+                                    }
+                                    resampleAcc -= numFrames;
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            cap.ReleaseBuffer(numFrames);
+                        }
+                        if (outSamples.Count >= 960)
+                        {
+                            EmitChunkIfAudible(outSamples);
+                        }
+                        if (cap.GetNextPacketSize(out packetFrames) != 0) break;
+                    }
+                }
+                try { client.Stop(); } catch { }
+            }
+            catch (Exception ex)
+            {
+                _lastError = ex.Message;
+            }
+            finally
+            {
+                if (mixFormatPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(mixFormatPtr);
+                _running = false;
+                RestoreAudioOutput();
+                CoUninitialize();
+            }
+        }
+
+        private static void EmitChunkIfAudible(List<short> samples)
+        {
+            while (samples.Count >= 960)
+            {
+                bool audible = false;
+                byte[] bytes = new byte[1920];
+                for (int i = 0; i < 960; i++)
+                {
+                    short v = samples[i];
+                    if (v >= 6 || v <= -6) audible = true;
+                    bytes[i * 2] = (byte)(v & 0xFF);
+                    bytes[i * 2 + 1] = (byte)((v >> 8) & 0xFF);
+                }
+                samples.RemoveRange(0, 960);
+                if (audible && _chunkCallback != null)
+                {
+                    _chunkCallback(bytes, 24000, 1);
+                }
+            }
+        }
+    }
+
     internal static class Program
     {
         private static readonly string WsUri = ${escapedWsUrl};
@@ -1179,6 +1821,7 @@ namespace JarvisPcAgent
         private static void RequestPermanentShutdown()
         {
             _shutdownRequested = true;
+            WasapiAudioBridge.Stop();
             try
             {
                 EventWaitHandle ev = EventWaitHandle.OpenExisting("Global\\\\JarvisPcAgentShutdownEvent");
@@ -1303,8 +1946,12 @@ namespace JarvisPcAgent
                 hello["username"] = DesktopHelper.GetActiveUserDisplayName();
                 hello["screenWidth"] = screenSize.Width;
                 hello["screenHeight"] = screenSize.Height;
+                hello["audioReady"] = true;
                 SendText(ws, json.Serialize(hello), cts.Token);
                 established = true;
+                _activeWs = ws;
+                _activeJson = json;
+                _activeToken = cts.Token;
 
                 Thread frameThread = new Thread(delegate()
                 {
@@ -1375,8 +2022,32 @@ namespace JarvisPcAgent
                 }
 
                 cts.Cancel();
+                WasapiAudioBridge.Stop();
+                _activeWs = null;
             }
             return established;
+        }
+
+        private static volatile ClientWebSocket _activeWs = null;
+        private static JavaScriptSerializer _activeJson = null;
+        private static CancellationToken _activeToken = CancellationToken.None;
+
+        private static void OnAudioChunkCaptured(byte[] pcmBytes, int sampleRate, int channels)
+        {
+            ClientWebSocket ws = _activeWs;
+            JavaScriptSerializer json = _activeJson;
+            if (ws == null || json == null || ws.State != WebSocketState.Open) return;
+            try
+            {
+                Dictionary<string, object> pkt = new Dictionary<string, object>();
+                pkt["type"] = "agent:audio";
+                pkt["data"] = Convert.ToBase64String(pcmBytes);
+                pkt["sampleRate"] = sampleRate;
+                pkt["channels"] = channels;
+                pkt["timestamp"] = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds;
+                SendText(ws, json.Serialize(pkt), _activeToken);
+            }
+            catch { }
         }
 
         private static void HandleIncomingMessage(ClientWebSocket ws, JavaScriptSerializer json, string rawMsg, CancellationTokenSource cts)
@@ -2406,6 +3077,13 @@ namespace JarvisPcAgent
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
                 File.WriteAllText(path, content, Encoding.UTF8);
                 return "Wrote " + path;
+            }
+
+            if (tool == "audio_stream")
+            {
+                bool enabled = GetBool(args, "enabled");
+                bool muteSpk = !args.ContainsKey("mutePcSpeaker") || GetBool(args, "mutePcSpeaker");
+                return WasapiAudioBridge.Configure(enabled, muteSpk, OnAudioChunkCaptured);
             }
 
             if (tool == "file_delete")

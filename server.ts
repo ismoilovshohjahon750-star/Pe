@@ -1331,14 +1331,29 @@ async function startServer() {
   });
 
   const speakerClients = new Set<WebSocket>();
+  const realSpeakerClients = new Set<WebSocket>();
+  let realAudioMutePcSpeaker = true;
   const micClients = new Set<WebSocket>();
   const linuxStreamClients = new Set<WebSocket>();
   const syncAudioCounts = () => {
     realLinuxDesktop.setAudioSubscriptionCounts(speakerClients.size, micClients.size);
   };
+  const syncRealAudioCounts = () => {
+    void realWin10Bridge.setAudioDesiredState(realSpeakerClients.size > 0, realAudioMutePcSpeaker);
+  };
   const syncLinuxStreamCount = () => {
     realLinuxDesktop.setViewerCount(linuxStreamClients.size);
   };
+
+  realWin10Bridge.onAudio((chunk) => {
+    if (realSpeakerClients.size === 0) return;
+    const payload = JSON.stringify({ type: 'real_agent_audio', ...chunk });
+    for (const client of realSpeakerClients) {
+      if (shouldSendToWsClient(client.readyState, client.bufferedAmount, 256 * 1024)) {
+        client.send(payload);
+      }
+    }
+  });
 
   realLinuxDesktop.onAudio((chunk) => {
     if (speakerClients.size === 0) return;
@@ -1604,6 +1619,23 @@ async function startServer() {
               }
               syncLinuxStreamCount();
               break;
+            case 'user:real_audio_subscribe':
+              if (msg.enabled) {
+                realSpeakerClients.add(ws);
+                if (typeof msg.mutePcSpeaker === 'boolean') {
+                  realAudioMutePcSpeaker = msg.mutePcSpeaker;
+                }
+              } else {
+                realSpeakerClients.delete(ws);
+              }
+              syncRealAudioCounts();
+              break;
+            case 'user:real_audio_config':
+              if (typeof msg.mutePcSpeaker === 'boolean') {
+                realAudioMutePcSpeaker = msg.mutePcSpeaker;
+              }
+              syncRealAudioCounts();
+              break;
             case 'user:linux_audio_subscribe':
               if (msg.enabled) {
                 speakerClients.add(ws);
@@ -1638,9 +1670,13 @@ async function startServer() {
 
     ws.on('close', () => {
       speakerClients.delete(ws);
+      const hadRealSpeaker = realSpeakerClients.delete(ws);
       micClients.delete(ws);
       linuxStreamClients.delete(ws);
       syncAudioCounts();
+      if (hadRealSpeaker) {
+        syncRealAudioCounts();
+      }
       syncLinuxStreamCount();
       desktopStore.setViewerCount(wss.clients.size);
     });

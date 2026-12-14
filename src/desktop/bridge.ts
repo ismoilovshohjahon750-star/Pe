@@ -26,6 +26,18 @@ export interface RealAgentStatus {
   lastFrameAt: number | null;
   fps: number;
   instagramAutoSkip?: InstagramAutoSkipState;
+  audioReady?: boolean;
+  audioStreaming?: boolean;
+  speakerMuted?: boolean;
+  audioDevice?: string | null;
+  audioError?: string | null;
+}
+
+export interface RealAgentAudioChunk {
+  data: string;
+  sampleRate: number;
+  channels: number;
+  timestamp: number;
 }
 
 export interface RemoteScreenRegion {

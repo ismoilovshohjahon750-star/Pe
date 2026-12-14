@@ -42,6 +42,8 @@ test('buildCSharpPcAgentSource produces C# 5 compatible service+session agent wi
   assert.ok(cs.includes('Focused existing window'));
   assert.ok(cs.includes('3840'));
   assert.ok(cs.includes('90L'));
+  assert.ok(cs.includes('WasapiAudioBridge'));
+  assert.ok(cs.includes('audio_stream'));
   assert.ok(cs.includes('while (true)'));
   // Every NativeWin32.<member> reference must be declared inside NativeWin32
   const nativeStart = cs.indexOf('internal static class NativeWin32');
@@ -94,6 +96,8 @@ test('buildPythonPcAgent includes Win+L lock, keepalive, DPI awareness, Unicode 
   assert.ok(py.includes('XAUTHORITY'));
   assert.ok(py.includes('3840'));
   assert.ok(py.includes('quality=90, subsampling=0'));
+  assert.ok(py.includes('AudioStreamer'));
+  assert.ok(py.includes('audio_stream'));
 });
 
 test('buildKaliLinuxSetupScript generates PEP 668 safe bash installer with X11 tools and service modes', () => {

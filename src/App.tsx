@@ -93,6 +93,13 @@ export default function App() {
   const lastWsFrameAtRef = useRef<number>(0);
   const executionTargetRef = useRef<ExecutionTarget>('linux');
   executionTargetRef.current = executionTarget;
+  const realAudioHandlerRef = useRef<
+    ((packet: { data: string; sampleRate: number; channels?: number }) => void) | null
+  >(null);
+  const desiredRealAudioRef = useRef<{ enabled: boolean; mutePcSpeaker: boolean }>({
+    enabled: false,
+    mutePcSpeaker: true,
+  });
 
   const resetClientSession = useCallback(() => {
     setSiteAuthToken(null);
@@ -309,6 +316,15 @@ export default function App() {
         socket.onopen = () => {
           if (!active) return;
           lastWsFrameAtRef.current = Date.now();
+          if (desiredRealAudioRef.current.enabled) {
+            socket.send(
+              JSON.stringify({
+                type: 'user:real_audio_subscribe',
+                enabled: true,
+                mutePcSpeaker: desiredRealAudioRef.current.mutePcSpeaker,
+              }),
+            );
+          }
         };
 
         socket.onmessage = (event) => {
@@ -320,6 +336,12 @@ export default function App() {
                 setRealAgentFrame((prev) => pickNewerFrame(prev, msg.frame as RealAgentFrame));
                 lastWsFrameAtRef.current = Date.now();
               }
+            } else if (msg.type === 'real_agent_audio' && typeof msg.data === 'string') {
+              realAudioHandlerRef.current?.({
+                data: msg.data,
+                sampleRate: Number(msg.sampleRate || 24000),
+                channels: Number(msg.channels || 1),
+              });
             } else if (msg.type === 'real_agent_status' || msg.type === 'real:status') {
               if (msg.status) {
                 setRealAgentStatus(msg.status as RealAgentStatus);
@@ -669,6 +691,13 @@ export default function App() {
               onInstagramAutoSkip={(payload) =>
                 sendWs({ type: 'user:instagram_auto_skip', ...payload })
               }
+              onAudioSubscribe={(enabled, mutePcSpeaker) => {
+                desiredRealAudioRef.current = { enabled, mutePcSpeaker };
+                sendWs({ type: 'user:real_audio_subscribe', enabled, mutePcSpeaker });
+              }}
+              registerAudioHandler={(handler) => {
+                realAudioHandlerRef.current = handler;
+              }}
               onOpenPcModal={() => setPcModalOpen(true)}
             />
           </Suspense>

@@ -15,6 +15,8 @@ import {
   SkipForward,
   Square,
   Unlock,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import {
   isWinLockShortcut,
@@ -22,6 +24,7 @@ import {
   type RealAgentFrame,
   type RealAgentStatus,
 } from '../desktop/bridge.ts';
+import { base64ToFloat32Pcm } from '../utils/remoteAudio.ts';
 import {
   isExitFullscreenShortcut,
   isTouchCapableEnvironment,
@@ -62,6 +65,10 @@ interface RealWin10ViewProps {
   onUnlockPc?: (payload: { pin?: string; wake?: boolean; sas?: boolean }) => Promise<{ ok: boolean; message?: string; error?: string }>;
   onPhoneAction?: (action: PhoneActionType) => void;
   onInstagramAutoSkip?: (payload: InstagramAutoSkipPayload) => void;
+  onAudioSubscribe?: (enabled: boolean, mutePcSpeaker: boolean) => void;
+  registerAudioHandler?: (
+    handler: ((packet: { data: string; sampleRate: number; channels?: number }) => void) | null,
+  ) => void;
   onOpenPcModal?: () => void;
 }
 
@@ -94,6 +101,8 @@ export function RealWin10View({
   onUnlockPc,
   onPhoneAction,
   onInstagramAutoSkip,
+  onAudioSubscribe,
+  registerAudioHandler,
   onOpenPcModal,
 }: RealWin10ViewProps) {
   const lastWheelAt = useRef(0);
@@ -116,6 +125,15 @@ export function RealWin10View({
   const [expanded, setExpanded] = useState(false);
   const [showExitHint, setShowExitHint] = useState(false);
   const [keyboardFocused, setKeyboardFocused] = useState(false);
+  const [speakerEnabled, setSpeakerEnabled] = useState(true);
+  const [mutePcSpeaker, setMutePcSpeaker] = useState(true);
+  const speakerEnabledRef = useRef(true);
+  const speakerCtxRef = useRef<AudioContext | null>(null);
+  const nextPlayTimeRef = useRef(0);
+  const onAudioSubscribeRef = useRef(onAudioSubscribe);
+  onAudioSubscribeRef.current = onAudioSubscribe;
+  const registerAudioHandlerRef = useRef(registerAudioHandler);
+  registerAudioHandlerRef.current = registerAudioHandler;
   const [unlockCode, setUnlockCode] = useState('');
   const [showCode, setShowCode] = useState(false);
   const [manualUnlockBar, setManualUnlockBar] = useState(false);
@@ -237,6 +255,118 @@ export function RealWin10View({
   }, []);
 
   const isPhone = status.deviceType === 'phone' || /android/i.test(status.osVersion || '');
+
+  const ensureSpeakerAudioContext = useCallback((): AudioContext | null => {
+    if (typeof window === 'undefined') return null;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!speakerCtxRef.current || speakerCtxRef.current.state === 'closed') {
+      speakerCtxRef.current = new AudioCtx();
+      nextPlayTimeRef.current = 0;
+    }
+    if (speakerCtxRef.current.state === 'suspended') {
+      void speakerCtxRef.current.resume().catch(() => {});
+    }
+    return speakerCtxRef.current;
+  }, []);
+
+  useEffect(() => {
+    if (isPhone || !status.connected) return;
+    onAudioSubscribeRef.current?.(speakerEnabled, mutePcSpeaker);
+  }, [isPhone, status.connected, speakerEnabled, mutePcSpeaker]);
+
+  useEffect(() => {
+    const unlockOnGesture = () => {
+      if (!speakerEnabledRef.current || isPhone) return;
+      ensureSpeakerAudioContext();
+    };
+    window.addEventListener('pointerdown', unlockOnGesture, { passive: true });
+    window.addEventListener('touchend', unlockOnGesture, { passive: true });
+    window.addEventListener('click', unlockOnGesture, { passive: true });
+    window.addEventListener('keydown', unlockOnGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockOnGesture);
+      window.removeEventListener('touchend', unlockOnGesture);
+      window.removeEventListener('click', unlockOnGesture);
+      window.removeEventListener('keydown', unlockOnGesture);
+    };
+  }, [ensureSpeakerAudioContext, isPhone]);
+
+  useEffect(() => {
+    const reg = registerAudioHandlerRef.current;
+    if (!reg) return;
+    reg((packet) => {
+      if (!speakerEnabledRef.current) return;
+      const ctx = ensureSpeakerAudioContext();
+      if (!ctx || ctx.state !== 'running') return;
+
+      const samples = base64ToFloat32Pcm(packet.data);
+      if (samples.length === 0) return;
+
+      const channels = packet.channels === 2 ? 2 : 1;
+      const frameCount = Math.floor(samples.length / channels);
+      if (frameCount <= 0) return;
+      const sampleRate = packet.sampleRate || 24000;
+      const audioBuffer = ctx.createBuffer(channels, frameCount, sampleRate);
+
+      if (channels === 1) {
+        audioBuffer.copyToChannel(new Float32Array(samples.subarray(0, frameCount)), 0);
+      } else {
+        const left = new Float32Array(frameCount);
+        const right = new Float32Array(frameCount);
+        for (let i = 0; i < frameCount; i += 1) {
+          left[i] = samples[i * 2];
+          right[i] = samples[i * 2 + 1];
+        }
+        audioBuffer.copyToChannel(left, 0);
+        audioBuffer.copyToChannel(right, 1);
+      }
+
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuffer;
+      src.connect(ctx.destination);
+
+      const now = ctx.currentTime;
+      if (nextPlayTimeRef.current < now - 0.02 || nextPlayTimeRef.current > now + 0.45) {
+        nextPlayTimeRef.current = now + 0.05;
+      } else if (nextPlayTimeRef.current < now) {
+        nextPlayTimeRef.current = now + 0.005;
+      }
+      src.start(nextPlayTimeRef.current);
+      nextPlayTimeRef.current += audioBuffer.duration;
+    });
+    return () => registerAudioHandlerRef.current?.(null);
+  }, [ensureSpeakerAudioContext]);
+
+  useEffect(() => {
+    return () => {
+      onAudioSubscribeRef.current?.(false, false);
+      if (speakerCtxRef.current) {
+        void speakerCtxRef.current.close().catch(() => {});
+        speakerCtxRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleToggleSpeaker = () => {
+    const next = !speakerEnabled;
+    speakerEnabledRef.current = next;
+    setSpeakerEnabled(next);
+    if (next) {
+      ensureSpeakerAudioContext();
+    } else {
+      nextPlayTimeRef.current = 0;
+    }
+    onAudioSubscribeRef.current?.(next, mutePcSpeaker);
+  };
+
+  const handleTogglePcKarnay = () => {
+    const nextMute = !mutePcSpeaker;
+    setMutePcSpeaker(nextMute);
+    onAudioSubscribeRef.current?.(speakerEnabled, nextMute);
+  };
   const screenW = status.screenWidth || frame?.width || (isPhone ? 1080 : 1920);
   const screenH = status.screenHeight || frame?.height || (isPhone ? 2400 : 1080);
   const isLocked = Boolean(frame?.locked ?? status.locked);
@@ -771,6 +901,47 @@ export function RealWin10View({
 
           {!expanded && !isPhone && (
             <div className="absolute bottom-3 right-14 z-20 flex items-center gap-1.5">
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={handleToggleSpeaker}
+                aria-label={speakerEnabled ? 'PC ovozini o‘chirish' : 'PC ovozini eshitish'}
+                title={speakerEnabled ? 'PC ovozi: Yoqiq (Brauzerda)' : 'PC ovozi: O‘chiq'}
+                className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-full border text-[11px] font-medium transition-all duration-150 cursor-pointer ${
+                  speakerEnabled
+                    ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-100 shadow-[0_0_16px_rgba(52,211,153,0.3)]'
+                    : 'bg-[#0F172A]/85 supports-[backdrop-filter]:bg-white/10 supports-[backdrop-filter]:backdrop-blur-xl border-white/25 text-white/85 hover:text-white hover:bg-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.45)]'
+                }`}
+              >
+                {speakerEnabled ? (
+                  <Volume2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+                ) : (
+                  <VolumeX className="w-3.5 h-3.5" strokeWidth={1.75} />
+                )}
+                <span>{speakerEnabled ? 'Ovoz' : 'Ovozsiz'}</span>
+              </button>
+
+              {speakerEnabled && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={handleTogglePcKarnay}
+                  aria-label={mutePcSpeaker ? 'PC karnayini yoqish' : 'PC karnayini o‘chirish'}
+                  title={
+                    mutePcSpeaker
+                      ? 'PC karnayi o‘chiq (ovoz faqat veb-saytga keladi)'
+                      : 'PC karnayi yoqiq (ovoz PC va saytda)'
+                  }
+                  className={`inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-full border text-[11px] font-medium transition-all duration-150 cursor-pointer ${
+                    mutePcSpeaker
+                      ? 'bg-cyan-500/25 border-cyan-300/60 text-cyan-100 shadow-[0_0_14px_rgba(34,211,238,0.3)]'
+                      : 'bg-amber-500/20 border-amber-300/50 text-amber-100'
+                  }`}
+                >
+                  <span>{mutePcSpeaker ? 'Karnay: O‘chiq' : 'Karnay: Yoqiq'}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}

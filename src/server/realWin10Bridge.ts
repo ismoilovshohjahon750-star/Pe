@@ -4,6 +4,7 @@ import {
   createReconnectingAgentStatus,
   REAL_AGENT_RECONNECT_GRACE_MS,
   type ExecutionTarget,
+  type RealAgentAudioChunk,
   type RealAgentFrame,
   type RealAgentStatus,
 } from '../desktop/bridge.ts';
@@ -11,6 +12,7 @@ import {
 type StatusListener = (status: RealAgentStatus) => void;
 type FrameListener = (frame: RealAgentFrame) => void;
 type TargetListener = (target: ExecutionTarget) => void;
+type AudioListener = (chunk: RealAgentAudioChunk) => void;
 
 class RealWin10Bridge {
   private agentSocket: WebSocket | null = null;
@@ -20,6 +22,8 @@ class RealWin10Bridge {
   private frameTimes: number[] = [];
   private disconnectGraceTimer: ReturnType<typeof setTimeout> | null = null;
   private manualDisconnectBlocked = false;
+  private audioWantStreaming = false;
+  private audioMutePcSpeaker = true;
 
   private pending = new Map<
     string,
@@ -29,6 +33,7 @@ class RealWin10Bridge {
   private statusListeners = new Set<StatusListener>();
   private frameListeners = new Set<FrameListener>();
   private targetListeners = new Set<TargetListener>();
+  private audioListeners = new Set<AudioListener>();
 
   getStatus(): RealAgentStatus {
     return this.status;
@@ -69,6 +74,49 @@ class RealWin10Bridge {
   onTarget(fn: TargetListener): () => void {
     this.targetListeners.add(fn);
     return () => this.targetListeners.delete(fn);
+  }
+
+  onAudio(fn: AudioListener): () => void {
+    this.audioListeners.add(fn);
+    return () => this.audioListeners.delete(fn);
+  }
+
+  async setAudioDesiredState(enabled: boolean, mutePcSpeaker: boolean): Promise<void> {
+    this.audioWantStreaming = enabled;
+    this.audioMutePcSpeaker = mutePcSpeaker;
+    await this.syncAudioStreamingToAgent();
+  }
+
+  private async syncAudioStreamingToAgent(): Promise<void> {
+    if (!this.agentSocket || !this.status.connected) return;
+    if (this.status.deviceType === 'phone') return;
+    try {
+      const res = await this.executeOnAgent('audio_stream', {
+        enabled: this.audioWantStreaming,
+        mutePcSpeaker: this.audioMutePcSpeaker,
+      });
+      if (res && typeof res === 'object') {
+        const info = res as Record<string, unknown>;
+        this.status = {
+          ...this.status,
+          audioReady: typeof info.audioReady === 'boolean' ? info.audioReady : this.status.audioReady,
+          audioStreaming: typeof info.audioStreaming === 'boolean' ? info.audioStreaming : this.audioWantStreaming,
+          speakerMuted: typeof info.speakerMuted === 'boolean' ? info.speakerMuted : false,
+          audioDevice: typeof info.audioDevice === 'string' ? info.audioDevice : this.status.audioDevice ?? null,
+          audioError: typeof info.audioError === 'string' ? info.audioError : null,
+        };
+        this.emitStatus();
+      }
+    } catch (err) {
+      if (this.audioWantStreaming) {
+        this.status = {
+          ...this.status,
+          audioStreaming: false,
+          audioError: err instanceof Error ? err.message : 'Audio oqimi qo‘llab-quvvatlanmaydi',
+        };
+        this.emitStatus();
+      }
+    }
   }
 
   private emitStatus() {
@@ -123,6 +171,34 @@ class RealWin10Bridge {
               msg.instagramAutoSkip && typeof msg.instagramAutoSkip === 'object'
                 ? (msg.instagramAutoSkip as RealAgentStatus['instagramAutoSkip'])
                 : this.status.instagramAutoSkip,
+            audioReady: typeof msg.audioReady === 'boolean' ? msg.audioReady : devType === 'pc',
+            audioStreaming: false,
+            speakerMuted: typeof msg.speakerMuted === 'boolean' ? msg.speakerMuted : false,
+            audioDevice: typeof msg.audioDevice === 'string' ? msg.audioDevice : null,
+            audioError: null,
+          };
+          this.emitStatus();
+          if (devType !== 'phone' && this.audioWantStreaming) {
+            void this.syncAudioStreamingToAgent();
+          }
+        } else if (msg.type === 'agent:audio') {
+          if (typeof msg.data === 'string' && msg.data.length > 0 && this.audioListeners.size > 0) {
+            const chunk: RealAgentAudioChunk = {
+              data: msg.data,
+              sampleRate: Number(msg.sampleRate || 24000),
+              channels: Number(msg.channels || 1),
+              timestamp: Number(msg.timestamp || Date.now()),
+            };
+            for (const fn of this.audioListeners) fn(chunk);
+          }
+        } else if (msg.type === 'agent:audio_status') {
+          this.status = {
+            ...this.status,
+            audioReady: typeof msg.audioReady === 'boolean' ? msg.audioReady : this.status.audioReady,
+            audioStreaming: typeof msg.audioStreaming === 'boolean' ? msg.audioStreaming : this.status.audioStreaming,
+            speakerMuted: typeof msg.speakerMuted === 'boolean' ? msg.speakerMuted : this.status.speakerMuted,
+            audioDevice: typeof msg.audioDevice === 'string' ? msg.audioDevice : this.status.audioDevice ?? null,
+            audioError: typeof msg.audioError === 'string' ? msg.audioError : null,
           };
           this.emitStatus();
         } else if (msg.type === 'agent:instagram_status') {
