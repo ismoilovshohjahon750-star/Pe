@@ -1,9 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { Cpu, LogOut, Plug, Settings, Smartphone, User } from 'lucide-react';
+import { Cpu, LogOut, Menu, Plug, Settings, Smartphone, User } from 'lucide-react';
 import { LIQUID_PILL_BTN } from './components/liquidGlass.ts';
 import { SiteAuthGate, type AuthSuccessPayload } from './components/SiteAuthGate.tsx';
-import { VpsCockpit } from './components/VpsCockpit.tsx';
 import type {
   AuthenticatedOperator,
   UserPersonalizationSettings,
@@ -88,6 +87,7 @@ export default function App() {
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [jarvisOpen, setJarvisOpen] = useState(false);
   const [jarvisMounted, setJarvisMounted] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const lastWsFrameAtRef = useRef<number>(0);
@@ -578,78 +578,83 @@ export default function App() {
   return (
     <div className="h-screen h-[100dvh] w-screen w-full flex flex-col bg-[#03060C] text-slate-100 overflow-hidden">
       <header
-        onWheel={(e) => {
-          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-            e.currentTarget.scrollLeft += e.deltaY;
-          }
-        }}
-        className="h-12 w-full bg-[#070B14]/95 supports-[backdrop-filter]:bg-[#070B14]/90 supports-[backdrop-filter]:backdrop-blur-md border-b border-white/10 overflow-x-auto overflow-y-hidden no-scrollbar touch-pan-x touch-scroll-x shrink-0"
+        className="h-12 w-full bg-[#070B14]/95 supports-[backdrop-filter]:bg-[#070B14]/90 supports-[backdrop-filter]:backdrop-blur-md border-b border-white/10 px-3 sm:px-4 flex items-center justify-between shrink-0 relative z-50"
       >
-        <div className="h-full min-w-full w-max px-2.5 sm:px-4 flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2 text-xs text-white/80 shrink-0">
-            <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.06] border ${accentBorderClass}`}
-            >
-              <User className="w-3.5 h-3.5 text-white/85" strokeWidth={1.75} />
-              <span className="font-medium text-white truncate max-w-[160px]">
-                {effectiveSettings.fullName}
-              </span>
-            </span>
-          </div>
+        <div className="flex items-center gap-2.5 relative">
+          <button
+            type="button"
+            onClick={() => setMenuOpen((prev) => !prev)}
+            className={LIQUID_PILL_BTN}
+            aria-label="Menyu"
+          >
+            <Menu className="w-4 h-4 text-white/90 relative z-10" strokeWidth={1.75} />
+            <span className="relative z-10 text-xs font-medium">Menyu</span>
+          </button>
 
-          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setJarvisMounted(true);
-                setJarvisOpen((prev) => !prev);
-              }}
-              className={LIQUID_PILL_BTN}
-            >
-              <Cpu className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
-              <span className="relative z-10">J.A.R.V.I.S.</span>
-            </button>
+          {menuOpen && (
+            <div className="absolute left-0 top-14 w-60 bg-[#0A0F1D] border border-white/15 rounded-xl shadow-2xl p-2 z-50 backdrop-blur-xl space-y-1">
+              <div className="px-3 py-2 border-b border-white/10 flex items-center gap-2">
+                <User className="w-4 h-4 text-cyan-300" strokeWidth={1.75} />
+                <span className="text-xs font-medium text-white truncate">{effectiveSettings.fullName}</span>
+              </div>
 
-            <button type="button" onClick={() => setPcModalOpen(true)} className={LIQUID_PILL_BTN}>
-              {realAgentStatus.connected ? (
-                <span className="w-2 h-2 rounded-full bg-emerald-400 relative z-10" aria-hidden="true" />
-              ) : (
-                <Smartphone className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
-              )}
-              <span className="relative z-10">
-                {realAgentStatus.connected
-                  ? realAgentStatus.deviceType === 'phone'
-                    ? 'Telefon'
-                    : 'Real PC'
-                  : 'Telefon / PC'}
-              </span>
-            </button>
+              <button
+                type="button"
+                onClick={() => { setMenuOpen(false); setPcModalOpen(true); }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-white/[0.08] text-xs text-white/90 transition-colors text-left cursor-pointer"
+              >
+                {realAgentStatus.connected ? (
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Smartphone className="w-4 h-4 text-white/80 shrink-0" strokeWidth={1.75} />
+                )}
+                <span>{realAgentStatus.connected ? (realAgentStatus.deviceType === 'phone' ? 'Telefon' : 'Real PC') : 'Telefon / PC'}</span>
+              </button>
 
-            <button type="button" onClick={() => setMcpModalOpen(true)} className={LIQUID_PILL_BTN}>
-              <Plug className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
-              <span className="relative z-10">MCP Ulash</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => { setMenuOpen(false); setMcpModalOpen(true); }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-white/[0.08] text-xs text-white/90 transition-colors text-left cursor-pointer"
+              >
+                <Plug className="w-4 h-4 text-white/80 shrink-0" strokeWidth={1.75} />
+                <span>MCP Ulash</span>
+              </button>
 
-            <button type="button" onClick={() => setSettingsModalOpen(true)} className={LIQUID_PILL_BTN}>
-              {realAgentStatus.connected ? (
-                <span className="w-2 h-2 rounded-full bg-emerald-400 relative z-10" aria-hidden="true" />
-              ) : (
-                <Settings className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
-              )}
-              <span className="relative z-10">Sozlamalar</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => { setMenuOpen(false); setSettingsModalOpen(true); }}
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-white/[0.08] text-xs text-white/90 transition-colors text-left cursor-pointer"
+              >
+                <Settings className="w-4 h-4 text-white/80 shrink-0" strokeWidth={1.75} />
+                <span>Sozlamalar</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handleLogout}
-              aria-label="Chiqish"
-              title="Tizimdan chiqish"
-              className={LIQUID_PILL_BTN}
-            >
-              <LogOut className="w-3.5 h-3.5 text-white/90 relative z-10" strokeWidth={1.75} />
-              <span className="relative z-10">Chiqish</span>
-            </button>
-          </div>
+              <div className="pt-1 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={() => { setMenuOpen(false); handleLogout(); }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-red-500/20 text-xs text-red-300 transition-colors text-left cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4 text-red-300 shrink-0" strokeWidth={1.75} />
+                  <span>Chiqish</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setJarvisMounted(true);
+              setJarvisOpen((prev) => !prev);
+            }}
+            className={LIQUID_PILL_BTN}
+          >
+            <Cpu className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
+            <span className="relative z-10 font-semibold text-cyan-300">J.A.R.V.I.S.</span>
+          </button>
         </div>
       </header>
 
@@ -702,18 +707,37 @@ export default function App() {
             />
           </Suspense>
         ) : (
-          <VpsCockpit />
+          <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-[#070B14]">
+            <div className="max-w-md space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-cyan-500/25 border border-cyan-300/40 flex items-center justify-center mx-auto text-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.3)]">
+                <Smartphone className="w-6 h-6" strokeWidth={1.75} />
+              </div>
+              <h2 className="text-base font-semibold text-white">Real Kompyuter / Telefon Ekrani</h2>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Server boshqaruv paneli olib tashlandi. Ekranni ko'rish va boshqarish uchun yuqoridagi <span className="text-cyan-300 font-medium">Telefon / PC</span> tugmasini bosing va agentni ulang.
+              </p>
+              <button
+                type="button"
+                onClick={() => setPcModalOpen(true)}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-medium bg-cyan-500/25 hover:bg-cyan-500/35 border border-cyan-300/50 text-cyan-50 transition-colors cursor-pointer shadow-[0_0_16px_rgba(34,211,238,0.25)]"
+              >
+                <span>Telefon / PC Ulash</span>
+              </button>
+            </div>
+          </div>
         )}
 
         {(jarvisMounted || jarvisOpen) && (
           <Suspense fallback={null}>
-            <JarvisModal
-              open={jarvisOpen}
-              onClose={() => setJarvisOpen(false)}
-              userGreeting={effectiveSettings.assistantGreeting}
-              quickPrompts={effectiveSettings.quickPrompts}
-              pendingPrompt={pendingPrompt}
-            />
+            <div className={`fixed left-4 top-16 bottom-4 w-[430px] max-w-[92vw] z-45 transition-all duration-200 ${jarvisOpen ? 'translate-x-0 opacity-100 pointer-events-auto' : '-translate-x-full opacity-0 pointer-events-none'}`}>
+              <JarvisModal
+                open={jarvisOpen}
+                onClose={() => setJarvisOpen(false)}
+                userGreeting={effectiveSettings.assistantGreeting}
+                quickPrompts={effectiveSettings.quickPrompts}
+                pendingPrompt={pendingPrompt}
+              />
+            </div>
           </Suspense>
         )}
       </main>

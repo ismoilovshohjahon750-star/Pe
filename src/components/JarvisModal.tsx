@@ -1281,16 +1281,16 @@ export function JarvisModal({
   return (
     <section
       aria-label="J.A.R.V.I.S. yordamchi"
-      className="w-full shrink-0 px-3 pt-1.5 pb-8 bg-[#03060C] border-t border-white/10 flex flex-col items-center"
+      className="w-full h-full flex flex-col bg-[#070B14]/95 supports-[backdrop-filter]:bg-[#070B14]/85 supports-[backdrop-filter]:backdrop-blur-2xl border border-white/25 rounded-3xl shadow-[0_20px_60px_rgba(0,0,0,0.8)] overflow-hidden"
     >
-      <div className={`flex flex-col items-center w-full transition-all duration-200 ${cardWidthClass}`}>
-        <h2 className="text-sm sm:text-base font-light tracking-[0.26em] text-white/95 mb-2 select-none">
+      <div className="flex flex-col items-center w-full h-full p-3.5">
+        <h2 className="text-xs sm:text-sm font-light tracking-[0.26em] text-white/95 mb-2 select-none shrink-0">
           J.A.R.V.I.S.
         </h2>
 
         {/* Liquid Glass Card */}
         <div
-          className={`relative w-full rounded-[24px] backdrop-blur-2xl bg-[linear-gradient(125deg,rgba(255,255,255,0.16)_0%,rgba(255,255,255,0.04)_48%,rgba(255,255,255,0.1)_100%)] border border-white/30 shadow-[inset_1px_1px_2px_rgba(255,255,255,0.58),inset_-1px_-1px_2px_rgba(255,255,255,0.2),0_18px_50px_rgba(0,0,0,0.68)] flex flex-col transition-all duration-200 ${cardHeightClass}`}
+          className="relative w-full flex-1 min-h-0 rounded-[20px] backdrop-blur-2xl bg-[linear-gradient(125deg,rgba(255,255,255,0.16)_0%,rgba(255,255,255,0.04)_48%,rgba(255,255,255,0.1)_100%)] border border-white/35 shadow-[inset_1px_1px_2px_rgba(255,255,255,0.58),inset_-1px_-1px_2px_rgba(255,255,255,0.2),0_18px_50px_rgba(0,0,0,0.68)] flex flex-col overflow-hidden"
         >
           {/* Top Bar: Close · Mode Switcher (Chat | Task | Xotira) · Expand */}
           <div className="px-3.5 pt-2.5 pb-1.5 flex items-center justify-between gap-2 border-b border-white/10 shrink-0">
@@ -1385,20 +1385,6 @@ export function JarvisModal({
                   {taskState.round > 0 ? ` · ${taskState.round}/${taskState.maxRounds}` : ''}
                 </span>
               )}
-
-              <button
-                type="button"
-                onClick={() => setExpanded((prev) => !prev)}
-                aria-label={expanded ? 'Kichraytirish' : 'Kattalashtirish'}
-                title={expanded ? 'Kichraytirish' : 'Kattalashtirish'}
-                className="p-1 text-white/75 hover:text-white cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
-              >
-                {expanded ? (
-                  <Minimize2 className="w-3.5 h-3.5" strokeWidth={1.75} />
-                ) : (
-                  <Maximize2 className="w-3.5 h-3.5" strokeWidth={1.75} />
-                )}
-              </button>
             </div>
           </div>
 
