@@ -729,7 +729,7 @@ export default function App() {
 
         {(jarvisMounted || jarvisOpen) && (
           <Suspense fallback={null}>
-            <div className={`fixed left-4 top-16 bottom-4 w-[430px] max-w-[92vw] z-45 transition-all duration-200 ${jarvisOpen ? 'translate-x-0 opacity-100 pointer-events-auto' : '-translate-x-full opacity-0 pointer-events-none'}`}>
+            <div className={`fixed right-4 top-16 bottom-4 w-[430px] max-w-[92vw] z-45 transition-all duration-200 ${jarvisOpen ? 'translate-x-0 opacity-100 pointer-events-auto' : 'translate-x-full opacity-0 pointer-events-none'}`}>
               <JarvisModal
                 open={jarvisOpen}
                 onClose={() => setJarvisOpen(false)}
