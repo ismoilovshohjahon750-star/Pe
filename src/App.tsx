@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { Cpu, LogOut, Menu, Plug, Settings, Smartphone, User } from 'lucide-react';
+import { Cpu, LogOut, Menu, Plug, Settings, Smartphone, User, X } from 'lucide-react';
 import { LIQUID_PILL_BTN } from './components/liquidGlass.ts';
 import { SiteAuthGate, type AuthSuccessPayload } from './components/SiteAuthGate.tsx';
 import type {
@@ -89,6 +89,7 @@ export default function App() {
   const [jarvisMounted, setJarvisMounted] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
 
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const lastWsFrameAtRef = useRef<number>(0);
   const executionTargetRef = useRef<ExecutionTarget>('linux');
@@ -101,6 +102,28 @@ export default function App() {
     mutePcSpeaker: true,
   });
 
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleOutside = (event: MouseEvent | TouchEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside, { passive: true });
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [menuOpen]);
+
   const resetClientSession = useCallback(() => {
     setSiteAuthToken(null);
     setOperator(null);
@@ -111,6 +134,7 @@ export default function App() {
     setPcModalOpen(false);
     setSettingsModalOpen(false);
     setJarvisOpen(false);
+    setMenuOpen(false);
     wsRef.current?.close();
     wsRef.current = null;
   }, []);
@@ -580,39 +604,69 @@ export default function App() {
       <header
         className="h-12 w-full bg-[#070B14]/95 supports-[backdrop-filter]:bg-[#070B14]/90 supports-[backdrop-filter]:backdrop-blur-md border-b border-white/10 px-3 sm:px-4 flex items-center justify-between shrink-0 relative z-50"
       >
-        <div className="flex items-center gap-2.5 relative">
+        <div ref={menuRef} className="flex items-center gap-2.5 relative">
           <button
             type="button"
             onClick={() => setMenuOpen((prev) => !prev)}
-            className={LIQUID_PILL_BTN}
+            className={`${LIQUID_PILL_BTN} ${menuOpen ? accentBorderClass : ''}`}
             aria-label="Menyu"
+            aria-expanded={menuOpen}
+            aria-haspopup="menu"
           >
-            <Menu className="w-4 h-4 text-white/90 relative z-10" strokeWidth={1.75} />
+            {menuOpen ? (
+              <X className="w-4 h-4 text-white/90 relative z-10" strokeWidth={1.75} />
+            ) : (
+              <Menu className="w-4 h-4 text-white/90 relative z-10" strokeWidth={1.75} />
+            )}
             <span className="relative z-10 text-xs font-medium">Menyu</span>
+            {realAgentStatus.connected && (
+              <span
+                className="w-1.5 h-1.5 rounded-full bg-emerald-400 relative z-10"
+                title={realAgentStatus.deviceType === 'phone' ? 'Telefon ulangan' : 'Real PC ulangan'}
+                aria-hidden="true"
+              />
+            )}
           </button>
 
           {menuOpen && (
-            <div className="absolute left-0 top-14 w-60 bg-[#0A0F1D] border border-white/15 rounded-xl shadow-2xl p-2 z-50 backdrop-blur-xl space-y-1">
+            <div
+              role="menu"
+              aria-label="Asosiy menyu"
+              className="absolute left-0 top-full mt-2 w-60 bg-[#0A0F1D]/98 border border-white/15 rounded-xl shadow-[0_16px_44px_rgba(0,0,0,0.75)] p-2 z-50 backdrop-blur-xl space-y-1"
+            >
               <div className="px-3 py-2 border-b border-white/10 flex items-center gap-2">
-                <User className="w-4 h-4 text-cyan-300" strokeWidth={1.75} />
+                <User className="w-4 h-4 text-cyan-300 shrink-0" strokeWidth={1.75} />
                 <span className="text-xs font-medium text-white truncate">{effectiveSettings.fullName}</span>
               </div>
 
               <button
                 type="button"
+                role="menuitem"
                 onClick={() => { setMenuOpen(false); setPcModalOpen(true); }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-white/[0.08] text-xs text-white/90 transition-colors text-left cursor-pointer"
+                className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg hover:bg-white/[0.08] text-xs text-white/90 transition-colors text-left cursor-pointer"
               >
-                {realAgentStatus.connected ? (
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
-                ) : (
-                  <Smartphone className="w-4 h-4 text-white/80 shrink-0" strokeWidth={1.75} />
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  {realAgentStatus.connected ? (
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <Smartphone className="w-4 h-4 text-white/80 shrink-0" strokeWidth={1.75} />
+                  )}
+                  <span className="truncate">
+                    {realAgentStatus.connected
+                      ? realAgentStatus.deviceType === 'phone'
+                        ? 'Telefon'
+                        : 'Real PC'
+                      : 'Telefon / PC'}
+                  </span>
+                </span>
+                {realAgentStatus.connected && (
+                  <span className="text-[10px] text-emerald-300 font-medium shrink-0">Faol</span>
                 )}
-                <span>{realAgentStatus.connected ? (realAgentStatus.deviceType === 'phone' ? 'Telefon' : 'Real PC') : 'Telefon / PC'}</span>
               </button>
 
               <button
                 type="button"
+                role="menuitem"
                 onClick={() => { setMenuOpen(false); setMcpModalOpen(true); }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-white/[0.08] text-xs text-white/90 transition-colors text-left cursor-pointer"
               >
@@ -622,6 +676,7 @@ export default function App() {
 
               <button
                 type="button"
+                role="menuitem"
                 onClick={() => { setMenuOpen(false); setSettingsModalOpen(true); }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-white/[0.08] text-xs text-white/90 transition-colors text-left cursor-pointer"
               >
@@ -632,6 +687,7 @@ export default function App() {
               <div className="pt-1 border-t border-white/10">
                 <button
                   type="button"
+                  role="menuitem"
                   onClick={() => { setMenuOpen(false); handleLogout(); }}
                   className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-red-500/20 text-xs text-red-300 transition-colors text-left cursor-pointer"
                 >
@@ -650,22 +706,39 @@ export default function App() {
               setJarvisMounted(true);
               setJarvisOpen((prev) => !prev);
             }}
-            className={LIQUID_PILL_BTN}
+            aria-pressed={jarvisOpen}
+            className={`${LIQUID_PILL_BTN} ${jarvisOpen ? '!border-cyan-300/60 shadow-[0_0_18px_rgba(34,211,238,0.28)]' : ''}`}
           >
-            <Cpu className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
+            <Cpu className="w-3.5 h-3.5 text-cyan-300 relative z-10" strokeWidth={1.75} />
             <span className="relative z-10 font-semibold text-cyan-300">J.A.R.V.I.S.</span>
           </button>
         </div>
       </header>
 
       <main className="flex-1 min-h-0 flex flex-row overflow-hidden relative">
+        {jarvisOpen && (
+          <div
+            aria-hidden="true"
+            onClick={() => setJarvisOpen(false)}
+            className="md:hidden fixed inset-0 top-12 bg-black/60 backdrop-blur-[2px] z-30"
+          />
+        )}
+
         {(jarvisMounted || jarvisOpen) && (
           <aside
-            className={`w-[420px] lg:w-[450px] shrink-0 border-r border-white/10 bg-[#070B14] flex flex-col overflow-hidden transition-all duration-200 z-40 ${
-              jarvisOpen ? 'translate-x-0 opacity-100' : '-translate-x-full opacity-0 pointer-events-none absolute left-0 top-0 bottom-0'
-            }`}
+            className={
+              jarvisOpen
+                ? 'fixed md:static inset-y-0 top-12 md:top-0 left-0 w-[min(92vw,410px)] md:w-[390px] lg:w-[430px] shrink-0 border-r border-white/10 bg-[#080C15] flex flex-col overflow-hidden z-40 shadow-[12px_0_40px_rgba(0,0,0,0.65)] md:shadow-none'
+                : 'hidden'
+            }
           >
-            <Suspense fallback={null}>
+            <Suspense
+              fallback={
+                <div className="flex-1 flex items-center justify-center text-xs text-white/55">
+                  J.A.R.V.I.S. yuklanmoqda...
+                </div>
+              }
+            >
               <JarvisModal
                 open={jarvisOpen}
                 onClose={() => setJarvisOpen(false)}
@@ -677,7 +750,7 @@ export default function App() {
           </aside>
         )}
 
-        <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+        <div className="flex-1 min-w-0 flex flex-col overflow-hidden bg-[#03060C]">
           {showingRealPc ? (
             <Suspense
               fallback={
@@ -726,22 +799,38 @@ export default function App() {
               />
             </Suspense>
           ) : (
-            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-[#070B14]">
+            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-[#060911]">
               <div className="max-w-md space-y-4">
-                <div className="w-12 h-12 rounded-2xl bg-cyan-500/25 border border-cyan-300/40 flex items-center justify-center mx-auto text-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.3)]">
+                <div className="w-12 h-12 rounded-2xl bg-cyan-500/20 border border-cyan-300/35 flex items-center justify-center mx-auto text-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.22)]">
                   <Smartphone className="w-6 h-6" strokeWidth={1.75} />
                 </div>
                 <h2 className="text-base font-semibold text-white">Real Kompyuter / Telefon Ekrani</h2>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  Server boshqaruv paneli olib tashlandi. Ekranni ko'rish va boshqarish uchun yuqoridagi <span className="text-cyan-300 font-medium">Telefon / PC</span> tugmasini bosing va agentni ulang.
+                  Kompyuteringiz yoki Android telefoningiz ekranini jonli ko‘rish va boshqarish uchun <span className="text-cyan-300 font-medium">Menyu → Telefon / PC</span> orqali agentni ulang.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => setPcModalOpen(true)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-medium bg-cyan-500/25 hover:bg-cyan-500/35 border border-cyan-300/50 text-cyan-50 transition-colors cursor-pointer shadow-[0_0_16px_rgba(34,211,238,0.25)]"
-                >
-                  <span>Telefon / PC Ulash</span>
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setPcModalOpen(true)}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-medium bg-cyan-500/25 hover:bg-cyan-500/35 border border-cyan-300/50 text-cyan-50 transition-colors cursor-pointer shadow-[0_0_16px_rgba(34,211,238,0.22)]"
+                  >
+                    <Smartphone className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    <span>Telefon / PC Ulash</span>
+                  </button>
+                  {!jarvisOpen && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setJarvisMounted(true);
+                        setJarvisOpen(true);
+                      }}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-medium bg-white/[0.07] hover:bg-white/[0.14] border border-white/20 text-white/90 transition-colors cursor-pointer"
+                    >
+                      <Cpu className="w-3.5 h-3.5 text-cyan-300" strokeWidth={1.75} />
+                      <span>J.A.R.V.I.S. ni ochish</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           )}

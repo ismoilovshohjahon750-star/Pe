@@ -1,3 +1,4 @@
+import { ThinkingLevel } from '@google/genai';
 import { classifyUpstreamFailure } from './aiProviders.ts';
 import {
   executeDesktopTool,
@@ -439,6 +440,7 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
           `Faol URL: ${session.previewUrl || 'aniqlanmadi'}\n` +
           `Agent hisoboti: ${roundSummary}`,
         image: { data: screenshot.data, mimeType: screenshot.mimeType },
+        thinkingLevel: ThinkingLevel.MEDIUM,
         signal: session.abortController?.signal,
         onRetryNotice: (notice) => {
           pushTimeline(session, 'info', notice);
@@ -507,16 +509,25 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
       'XOTIRA VA O‘ZINI O‘QITISH: Vazifani rejalashtirish va bajarishda avvalo Cloud Storage RAG xotirangdagi bilimlarga va `knowledge_search` ga tayan; agar yangi bilim kerak bo‘lsa `self_train` / `web_search` / `knowledge_save` vositalaridan foydalan. ' +
       `Hozirgi faol muhit: ${env.screenInfo}. `;
 
-    const realPcRules = isWindows
-      ? 'REAL WINDOWS 10 PRO QOIDALARI (SUPERHUMAN CONTROL):\n' +
-        '- Haqiqiy Windows PC ulangan. `window_list()` bilan ochiq oynalarni ko‘r, `window_control(action: "focus" | "maximize", windowId: "Chrome")` bilan kerakli oynani oldinga chiqar (`windowId` ga oyna nomi qismi yoki ID yoziladi).\n' +
-        '- Har bir UI/ilova/brauzer amali tugagach tizim ekran va tarmoq yuklanishi o‘tirishini kutib, yangi skrinshot + `foregroundWindow` + `openWindows` ni o‘zi ilova qiladi. Agar ilova yoki sayt hali sekin yuklanayotgan bo‘lsa, UNGA QAYTA `open_app` YOKI `browser_navigate` YUBORMA — avval `openWindows` ni tekshir, `wait(ms: 3000)` kut yoki `window_control(action: "focus", windowId: "...")` chaqir.\n' +
-        '- `browser_navigate(url)` foydalanuvchining haqiqiy Chrome/Edge profilini ochadi (login sessiyalar, Google hisob saqlanadi).\n' +
-        '- `desktop_click` / `desktop_drag` / `desktop_scroll` (up/down/left/right) da koordinatalarni 0..1000 oralig‘ida ber.\n' +
-        '- Uzun yoki ko‘p qatorli matn/prompt kiritishda `desktop_type(text: "...", paste: true, enter: ...)` yoki `clipboard_set` / `clipboard_get` ishlat (bir zumda xatosiz joylaydi; oddiy `desktop_type` ham web ilovalarda `\\n` ni avtomatik `Shift+Enter` qiladi).\n'
-      : 'LINUX DESKTOP MUHIT QOIDALARI:\n' +
-        '- Linux X11 muhitidasan (`/root/Projects/...`, `bash`, `Chromium`).\n' +
-        '- Koordinatalarni 0..1000 oralig‘ida ber; uzun matn uchun `clipboard_set` / `desktop_type(..., paste: true)` ham ishlaydi. Sekin yuklanishda qayta `open_app`/`browser_navigate` bosma, `wait` + `desktop_screenshot` ishlat.\n';
+    const isPhone =
+      isWindows &&
+      (env.realStatus.deviceType === 'phone' || /android/i.test(env.realStatus.osVersion || ''));
+
+    const realPcRules = isPhone
+      ? 'REAL ANDROID TELEFON QOIDALARI:\n' +
+        '- Haqiqiy Android telefon ulangan. Ekranni ko‘rib `desktop_click` (tap, 0..1000 koordinata), `desktop_drag` (swipe), `desktop_type`, `phone_action` (back/home/recents/open_instagram/next_reel/prev_reel/like_double_tap) va `instagram_auto_skip` vositalaridan foydalan.\n' +
+        '- Har bir bosish yoki swipe dan keyin natijani skrinshotda tekshir; agar ekran o‘zgarmagan bo‘lsa aynan bir xil nuqtani qayta bosma — boshqa koordinata yoki `phone_action` ishlat.\n'
+      : isWindows
+        ? 'REAL WINDOWS 10 PRO QOIDALARI (SUPERHUMAN CONTROL):\n' +
+          '- Haqiqiy Windows PC ulangan. `window_list()` bilan ochiq oynalarni ko‘r, `window_control(action: "focus" | "maximize", windowId: "Chrome")` bilan kerakli oynani oldinga chiqar (`windowId` ga oyna nomi qismi yoki ID yoziladi).\n' +
+          '- Har bir UI/ilova/brauzer amali tugagach tizim ekran va tarmoq yuklanishi o‘tirishini kutib, yangi skrinshot + `foregroundWindow` + `openWindows` ni o‘zi ilova qiladi. Agar ilova yoki sayt hali sekin yuklanayotgan bo‘lsa, UNGA QAYTA `open_app` YOKI `browser_navigate` YUBORMA — avval `openWindows` ni tekshir, `wait(ms: 3000)` kut yoki `window_control(action: "focus", windowId: "...")` chaqir.\n' +
+          '- `browser_navigate(url)` foydalanuvchining haqiqiy Chrome/Edge profilini ochadi (login sessiyalar, Google hisob saqlanadi).\n' +
+          '- `desktop_click` / `desktop_drag` / `desktop_scroll` (up/down/left/right) da koordinatalarni 0..1000 oralig‘ida ber.\n' +
+          '- Uzun yoki ko‘p qatorli matn/prompt kiritishda `desktop_type(text: "...", paste: true, enter: ...)` yoki `clipboard_set` / `clipboard_get` ishlat (bir zumda xatosiz joylaydi; oddiy `desktop_type` ham web ilovalarda `\\n` ni avtomatik `Shift+Enter` qiladi).\n' +
+          '- Buyruq natijasidagi exit code / error chiqishini diqqat bilan tekshir va xato chiqsa darhol tuzatib davom et.\n'
+        : 'LINUX DESKTOP MUHIT QOIDALARI:\n' +
+          '- Linux X11 muhitidasan (`/root/Projects/...`, `bash`, `Chromium`).\n' +
+          '- Koordinatalarni 0..1000 oralig‘ida ber; uzun matn uchun `clipboard_set` / `desktop_type(..., paste: true)` ham ishlaydi. Sekin yuklanishda qayta `open_app`/`browser_navigate` bosma, `wait` + `desktop_screenshot` ishlat.\n';
 
     if (session.domain === 'web_automation') {
       return (
@@ -587,6 +598,7 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
     const signal = session.abortController.signal;
 
     let roundIssues: string[] = [];
+    const completedRoundsLog: string[] = [];
 
     try {
       for (let attempt = 1; attempt <= session.maxRounds; attempt += 1) {
@@ -596,6 +608,9 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
 
         const env = deps.getScreenEnv();
         const isWindows = env.target === 'real-win10' && env.realStatus.connected;
+        const isPhone =
+          isWindows &&
+          (env.realStatus.deviceType === 'phone' || /android/i.test(env.realStatus.osVersion || ''));
 
         session.round = attempt;
         setStepStatus(session, 0, 'in_progress', `Raund ${attempt}`, onEvent);
@@ -707,12 +722,17 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         const roundPrompt = [
           `ASOSIY TOPSHIRIQ:\n${session.enrichedSpec}`,
           userRevisionFeedback ? `FOYDALANUVCHI SO‘RAGAN YANGI O‘ZGARISH:\n${userRevisionFeedback}` : '',
+          completedRoundsLog.length > 0
+            ? `OLDINGI RAUNDLARDA ALLAQACHON BAJARILGAN ISHLAR (BOSHIDAN QAYTARMA — DAVOMIDAN BAJAR):\n${completedRoundsLog.slice(-3).join('\n')}`
+            : '',
           roundIssues.length > 0
             ? `OLDINGI TEKSHIRUVDA ANIQLANGAN KAMCHILIKLAR / KEYINGI BOSQICH (BULARNI OXIRIGACHA BAJAR):\n- ${roundIssues.join('\n- ')}`
             : '',
-          isWindows
-            ? 'Muhit: Haqiqiy Windows 10 Pro PC ulangan — brauzer (login qilingan profil), oynalar, PowerShell va fayl tizimi to‘liq ishlaydi.'
-            : 'Muhit: Linux X11 desktop (/root/Projects/...), bash, Node.js va Chromium mavjud.',
+          isPhone
+            ? 'Muhit: Haqiqiy Android telefon ulangan — tap/swipe (`desktop_click`, `desktop_drag`), `phone_action`, `desktop_type` va `instagram_auto_skip` ishlaydi.'
+            : isWindows
+              ? 'Muhit: Haqiqiy Windows 10 Pro PC ulangan — brauzer (login qilingan profil), oynalar, PowerShell va fayl tizimi to‘liq ishlaydi.'
+              : 'Muhit: Linux X11 desktop (/root/Projects/...), bash, Node.js va Chromium mavjud.',
         ]
           .filter(Boolean)
           .join('\n\n');
@@ -871,6 +891,13 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         }
 
         // Autonomous critique found remaining work & we have rounds left -> keep going!
+        const toolsSummary =
+          roundRes.executedTools.length > 0
+            ? roundRes.executedTools.slice(-10).join(', ')
+            : 'vosita chaqirilmadi';
+        completedRoundsLog.push(
+          `- Raund #${attempt}: vositalar=[${toolsSummary}]${session.previewUrl ? `, URL=${session.previewUrl}` : ''}${session.filesChanged.length > 0 ? `, fayllar=${session.filesChanged.slice(-6).join(', ')}` : ''}${roundNotes.length > 0 ? `, eslatma=${roundNotes.slice(-2).join('; ')}` : ''}. Baho: ${evaluation.summary}`,
+        );
         roundIssues = evaluation.issuesFound.length > 0 ? evaluation.issuesFound : [evaluation.summary];
         setStepStatus(session, 3, 'in_progress', `Davom ettirilmoqda (${roundIssues.length} ta band)`, onEvent);
         pushTimeline(

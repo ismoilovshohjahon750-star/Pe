@@ -295,8 +295,8 @@ export function SettingsModal({
                 </span>
                 <span className="text-[10px] text-white/60">
                   {realAgentStatus.connected
-                    ? `Ulangan: ${realAgentStatus.hostname || 'Real PC'}`
-                    : 'Real PC ulanmagan'}
+                    ? `Ulangan: ${realAgentStatus.hostname || (realAgentStatus.deviceType === 'phone' ? 'Telefon' : 'Real PC')}`
+                    : 'Qurilma ulanmagan'}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -310,7 +310,7 @@ export function SettingsModal({
                   }`}
                 >
                   <Monitor className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
-                  <span className="relative z-10">Linux</span>
+                  <span className="relative z-10">Bosh ekran</span>
                 </button>
 
                 <button
@@ -328,7 +328,9 @@ export function SettingsModal({
                     }`}
                     aria-hidden="true"
                   />
-                  <span className="relative z-10">Real Windows PC</span>
+                  <span className="relative z-10">
+                    {realAgentStatus.deviceType === 'phone' ? 'Real Telefon' : 'Real PC / Telefon'}
+                  </span>
                 </button>
 
                 <button type="button" onClick={onOpenPcModal} className={LIQUID_PILL_BTN}>
@@ -337,7 +339,7 @@ export function SettingsModal({
                   ) : (
                     <Monitor className="w-3.5 h-3.5 text-white/95 relative z-10" strokeWidth={1.75} />
                   )}
-                  <span className="relative z-10">PC Agent O'rnatish</span>
+                  <span className="relative z-10">Telefon / PC Agent Ulash</span>
                 </button>
 
                 <button
@@ -515,8 +517,8 @@ export function SettingsModal({
                     onChange={(e) => setPreferredTarget(e.target.value as 'linux' | 'real-win10')}
                     className={`${LIQUID_INPUT} w-full text-xs bg-[#0B1220]`}
                   >
-                    <option value="linux">Linux Desktop</option>
-                    <option value="real-win10">Real Windows 10 PC</option>
+                    <option value="linux">Bosh ekran (Kutish)</option>
+                    <option value="real-win10">Real PC / Telefon ekrani</option>
                   </select>
                 </div>
 

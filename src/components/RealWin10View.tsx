@@ -359,40 +359,45 @@ export function RealWin10View({
       }
       setAudioUnlocked(true);
 
-      const samples = base64ToFloat32Pcm(packet.data);
-      if (samples.length === 0) return;
+      try {
+        const samples = base64ToFloat32Pcm(packet.data);
+        if (samples.length === 0) return;
 
-      const channels = packet.channels === 2 ? 2 : 1;
-      const frameCount = Math.floor(samples.length / channels);
-      if (frameCount <= 0) return;
-      const sampleRate = packet.sampleRate || 24000;
-      const audioBuffer = ctx.createBuffer(channels, frameCount, sampleRate);
+        const channels = packet.channels === 2 ? 2 : 1;
+        const frameCount = Math.floor(samples.length / channels);
+        if (frameCount <= 0) return;
+        const rawRate = Number(packet.sampleRate) || 24000;
+        const sampleRate = Math.max(8000, Math.min(96000, Math.round(rawRate)));
+        const audioBuffer = ctx.createBuffer(channels, frameCount, sampleRate);
 
-      if (channels === 1) {
-        audioBuffer.copyToChannel(new Float32Array(samples.subarray(0, frameCount)), 0);
-      } else {
-        const left = new Float32Array(frameCount);
-        const right = new Float32Array(frameCount);
-        for (let i = 0; i < frameCount; i += 1) {
-          left[i] = samples[i * 2];
-          right[i] = samples[i * 2 + 1];
+        if (channels === 1) {
+          audioBuffer.copyToChannel(new Float32Array(samples.subarray(0, frameCount)), 0);
+        } else {
+          const left = new Float32Array(frameCount);
+          const right = new Float32Array(frameCount);
+          for (let i = 0; i < frameCount; i += 1) {
+            left[i] = samples[i * 2];
+            right[i] = samples[i * 2 + 1];
+          }
+          audioBuffer.copyToChannel(left, 0);
+          audioBuffer.copyToChannel(right, 1);
         }
-        audioBuffer.copyToChannel(left, 0);
-        audioBuffer.copyToChannel(right, 1);
-      }
 
-      const src = ctx.createBufferSource();
-      src.buffer = audioBuffer;
-      src.connect(ctx.destination);
+        const src = ctx.createBufferSource();
+        src.buffer = audioBuffer;
+        src.connect(ctx.destination);
 
-      const now = ctx.currentTime;
-      if (nextPlayTimeRef.current < now - 0.05 || nextPlayTimeRef.current > now + 0.85) {
-        nextPlayTimeRef.current = now + 0.05;
-      } else if (nextPlayTimeRef.current < now) {
-        nextPlayTimeRef.current = now + 0.01;
+        const now = ctx.currentTime;
+        if (nextPlayTimeRef.current < now - 0.05 || nextPlayTimeRef.current > now + 0.85) {
+          nextPlayTimeRef.current = now + 0.05;
+        } else if (nextPlayTimeRef.current < now) {
+          nextPlayTimeRef.current = now + 0.01;
+        }
+        src.start(nextPlayTimeRef.current);
+        nextPlayTimeRef.current += audioBuffer.duration;
+      } catch {
+        // Ignore malformed or unsupported audio frames so live stream never crashes
       }
-      src.start(nextPlayTimeRef.current);
-      nextPlayTimeRef.current += audioBuffer.duration;
     });
     return () => registerAudioHandlerRef.current?.(null);
   }, [ensureSpeakerAudioContext]);
@@ -405,6 +410,7 @@ export function RealWin10View({
       }
       onAudioSubscribeRef.current?.(false, false);
       if (speakerCtxRef.current) {
+        speakerCtxRef.current.onstatechange = null;
         void speakerCtxRef.current.close().catch(() => {});
         speakerCtxRef.current = null;
       }

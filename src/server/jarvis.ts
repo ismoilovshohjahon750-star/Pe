@@ -33,9 +33,8 @@ import { realWin10Bridge } from './realWin10Bridge.ts';
 
 const execFileAsync = promisify(execFile);
 
-const GEMINI_CHAT_MODEL = 'gemini-3.1-flash-lite';
-const GEMINI_FALLBACK_MODEL = 'gemini-4-hydrogen';
-const GEMINI_TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
+const GEMINI_CHAT_MODEL = 'gemini-4-hydrogen';
+const GEMINI_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 const GEMINI_TTS_PRIMARY_MODEL = 'gemini-3.8-flash-lite-tts';
 const GEMINI_TTS_FALLBACK_MODEL = 'gemini-3.8-flash-tts';
 
@@ -251,6 +250,8 @@ export async function generateGeminiWithKeyRotation(params: {
     };
   };
   responseMimeType?: string;
+  thinkingLevel?: ThinkingLevel;
+  keepLatestScreenshots?: number;
   maxRetryCycles?: number;
   retryDelaysMs?: number[];
   signal?: AbortSignal;
@@ -260,7 +261,11 @@ export async function generateGeminiWithKeyRotation(params: {
     throw Object.assign(new Error('User location is not supported for the API use.'), { status: 400 });
   }
 
-  const prunedContents = pruneOldScreenshots(params.contents, 1);
+  const prunedContents = pruneOldScreenshots(
+    params.contents,
+    Math.max(1, params.keepLatestScreenshots ?? 1),
+  );
+  const effectiveThinkingLevel = params.thinkingLevel ?? ThinkingLevel.LOW;
   const backupReady = hasBackupProvidersReady();
   const maxCycles = backupReady ? 1 : Math.max(1, params.maxRetryCycles ?? 3);
   const backoffDelays = params.retryDelaysMs ?? [1500, 3500, 7000];
@@ -302,7 +307,7 @@ export async function generateGeminiWithKeyRotation(params: {
             contents: prunedContents,
             config: {
               systemInstruction: params.systemInstruction,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+              thinkingConfig: { thinkingLevel: effectiveThinkingLevel },
               ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
               ...(params.toolDeclarations
                 ? { tools: [{ functionDeclarations: params.toolDeclarations }] }
@@ -1157,6 +1162,7 @@ export async function generateStructuredJsonWithFailover<T>(params: {
   systemInstruction: string;
   prompt: string;
   image?: { data: string; mimeType?: string } | null;
+  thinkingLevel?: ThinkingLevel;
   signal?: AbortSignal;
   onRetryNotice?: (message: string) => void;
 }): Promise<T> {
@@ -1186,6 +1192,7 @@ export async function generateStructuredJsonWithFailover<T>(params: {
         contents: [{ role: 'user', parts }],
         systemInstruction: params.systemInstruction,
         responseMimeType: 'application/json',
+        thinkingLevel: params.thinkingLevel ?? ThinkingLevel.LOW,
         maxRetryCycles: 4,
         retryDelaysMs: [1500, 3500, 7000],
         signal: params.signal,
@@ -1315,11 +1322,59 @@ export async function runJarvisAgentRound(params: {
         contents,
         systemInstruction: params.systemInstruction,
         toolDeclarations,
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        keepLatestScreenshots: 2,
         maxRetryCycles: 4,
         retryDelaysMs: [1500, 3500, 7000],
         signal: params.signal,
         onRetryNotice: params.onRetryNotice,
       });
+
+      // Action guard: autonomous task rounds must actually invoke tools instead of replying with text only
+      if (!response.functionCalls || response.functionCalls.length === 0) {
+        const draftText = extractVisibleModelText(
+          response.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined,
+          response.text,
+        );
+        const retryContents: Content[] = [
+          ...contents,
+          { role: 'model', parts: [{ text: draftText || 'Tushundim.' }] },
+          {
+            role: 'user',
+            parts: [
+              {
+                text: 'DIQQAT: Bu avtonom vazifa raundi — hali birorta ham vosita (tool) chaqirmadingiz! Faqat matn yozib to‘xtamang. Hozirning o‘zida vazifani amalda bajarish uchun tegishli MCP vositasini chaqiring (masalan desktop_screenshot, window_list, browser_navigate, run_bash, run_powershell, file_write).',
+              },
+            ],
+          },
+        ];
+        try {
+          const retried = await generateGeminiWithKeyRotation({
+            contents: retryContents,
+            systemInstruction: params.systemInstruction,
+            toolDeclarations,
+            toolConfig: {
+              functionCallingConfig: { mode: FunctionCallingConfigMode.ANY },
+            },
+            thinkingLevel: ThinkingLevel.MEDIUM,
+            keepLatestScreenshots: 2,
+            maxRetryCycles: 2,
+            retryDelaysMs: [1500, 3500],
+            signal: params.signal,
+            onRetryNotice: params.onRetryNotice,
+          });
+          if (retried.functionCalls && retried.functionCalls.length > 0) {
+            contents.splice(0, contents.length, ...retryContents);
+            response = retried;
+          }
+        } catch {
+          // Keep original response if forced tool mode is unsupported
+        }
+      }
+
+      let lastToolSignature = '';
+      let identicalCallStreak = 0;
+      let consecutiveErrors = 0;
 
       for (let step = 0; step < maxSteps; step += 1) {
         if (params.signal?.aborted) throw new Error('Vazifa bekor qilindi.');
@@ -1332,14 +1387,29 @@ export async function runJarvisAgentRound(params: {
         }
 
         const responseParts: Part[] = [];
+        let stepHadError = false;
+        let stepRepeatedSameCall = false;
+
         for (const call of calls) {
           const toolName = call.name || '';
           const toolArgs = (call.args || {}) as Record<string, unknown>;
+          const signature = `${toolName}:${JSON.stringify(toolArgs)}`;
+          if (signature === lastToolSignature) {
+            identicalCallStreak += 1;
+            if (identicalCallStreak >= 2) {
+              stepRepeatedSameCall = true;
+            }
+          } else {
+            lastToolSignature = signature;
+            identicalCallStreak = 0;
+          }
+
           executedTools.push(toolName);
           params.onEvent?.({ type: 'tool_start', tool: toolName });
           try {
             const execRes = await executeDesktopTool(toolName, toolArgs, params.screenW, params.screenH);
             const ok = Boolean(execRes.responsePayload.ok);
+            if (!ok) stepHadError = true;
             params.onEvent?.({ type: 'tool_done', tool: toolName, ok });
             params.onToolExecuted?.({ name: toolName, args: parsedToolArgs(toolArgs), result: execRes });
             responseParts.push({
@@ -1358,6 +1428,7 @@ export async function runJarvisAgentRound(params: {
               });
             }
           } catch (err) {
+            stepHadError = true;
             const errMsg = (err as Error).message;
             params.onEvent?.({ type: 'tool_done', tool: toolName, ok: false });
             params.onToolExecuted?.({ name: toolName, args: parsedToolArgs(toolArgs), error: errMsg });
@@ -1371,11 +1442,33 @@ export async function runJarvisAgentRound(params: {
           }
         }
 
+        if (stepHadError) {
+          consecutiveErrors += 1;
+        } else {
+          consecutiveErrors = 0;
+        }
+
+        if (stepRepeatedSameCall) {
+          responseParts.push({
+            text:
+              'DIQQAT (LOOP HIMOYASI): Siz aynan bir xil vosita va parametrlarni ketma-ket takrorladingiz, lekin holat o‘zgarmadi. ' +
+              'Xuddi shu amalni yana takrorlamang! Avval desktop_screenshot() yoki window_list() bilan ekrandagi real holatni tekshiring, keyin boshqa usul (klaviatura yorlig‘i, terminal/PowerShell buyrug‘i, boshqa koordinata yoki oynani fokuslash) ni qo‘llang.',
+          });
+        } else if (consecutiveErrors >= 2) {
+          responseParts.push({
+            text:
+              `DIQQAT (XATOLIKDAN TIKLANISH): Ketma-ket ${consecutiveErrors} ta vosita xato qaytardi. ` +
+              'Oldingi xato xabarini diqqat bilan tahlil qiling, joriy muhit/fayl/oyna holatini tekshiring va boshqa ishlaydigan yechim yo‘liga o‘ting.',
+          });
+        }
+
         contents.push({ role: 'user', parts: responseParts });
         response = await generateGeminiWithKeyRotation({
           contents,
           systemInstruction: params.systemInstruction,
           toolDeclarations: step === maxSteps - 1 ? undefined : toolDeclarations,
+          thinkingLevel: ThinkingLevel.MEDIUM,
+          keepLatestScreenshots: 2,
           maxRetryCycles: 4,
           retryDelaysMs: [1500, 3500, 7000],
           signal: params.signal,
@@ -1465,14 +1558,10 @@ export async function runJarvisChat(
     const psychContext = getBehavioralProfilePromptContext(userContext?.email);
     const ragContext = buildRagContextBlock(message);
 
-    const target = realWin10Bridge.getExecutionTarget();
-    const realStatus = realWin10Bridge.getStatus();
-    let activeFrame =
-      target === 'real-win10' && realStatus.connected
-        ? realWin10Bridge.getLatestFrame()
-        : realLinuxDesktop.getLatestFrame();
+    const env = getActiveScreenEnvironment();
+    let activeFrame = env.activeFrame;
 
-    if (!activeFrame && target !== 'real-win10' && realLinuxDesktop.getStatus().running) {
+    if (!activeFrame && env.target !== 'real-win10' && realLinuxDesktop.getStatus().running) {
       activeFrame = await realLinuxDesktop.captureScreenshotFrame(true).catch(() => null);
     }
 
@@ -1480,14 +1569,7 @@ export async function runJarvisChat(
     const contents = buildGeminiContents(history, message, activeFrame);
 
     const executedTools: string[] = [];
-    const screenW =
-      target === 'real-win10' && realStatus.connected ? realStatus.screenWidth || 1920 : 1280;
-    const screenH =
-      target === 'real-win10' && realStatus.connected ? realStatus.screenHeight || 1080 : 720;
-    const screenInfo =
-      target === 'real-win10' && realStatus.connected
-        ? `Real Windows 10 Pro PC (${realStatus.hostname || 'PC'}, OS: ${realStatus.osVersion}, User: ${realStatus.username}, Status: ${realStatus.locked ? 'LOCKED (Winlogon lock screen)' : 'UNLOCKED'}, Desktop: ${realStatus.desktopName || 'Default'}, Resolution: ${screenW}x${screenH}). Siz ushbu real PC ni to'liq boshqara olasiz (klaviatura, sichqoncha, lock, unlock, app ochish, h.k.).`
-        : `Debian GNU/Linux 12 X11 desktop (${screenW}x${screenH}, DISPLAY=:99). Shuningdek Real Windows 10 PC agentini ulashingiz mumkin.`;
+    const { screenW, screenH, screenInfo } = env;
 
     const systemInstruction = buildJarvisSystemInstruction(
       screenInfo,
@@ -1986,11 +2068,14 @@ export async function synthesizeJarvisSpeech(
             geminiLocationBlockedUntil = Date.now() + info.cooldownMs;
             break geminiTtsLoop;
           }
-          if (info.status === 400) {
-            throw err;
-          }
           if (info.keyInvalid) {
             sharedKeyPool.markFailed('gemini', apiKey, info.cooldownMs);
+          } else if (info.status === 404 || info.status === 400) {
+            sharedKeyPool.markModelFailed('gemini', model, apiKey, 5 * 60_000);
+            if (model === GEMINI_TTS_PRIMARY_MODEL) {
+              ttsPrimaryCooldownUntil = Date.now() + 5 * 60_000;
+            }
+            break;
           } else if (info.shouldRotateKey) {
             sharedKeyPool.markModelFailed('gemini', model, apiKey, info.cooldownMs);
             if (model === GEMINI_TTS_PRIMARY_MODEL && (info.status === 503 || info.status === 429)) {

@@ -207,7 +207,7 @@ export function PcConnectModal({
                     }}
                     className={LIQUID_PILL_BTN}
                   >
-                    <span className="relative z-10">VPS panelga qaytish</span>
+                    <span className="relative z-10">Ekranni yashirish</span>
                   </button>
                 ) : (
                   <button

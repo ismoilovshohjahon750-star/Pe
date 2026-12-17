@@ -769,8 +769,8 @@ export async function generateTrainingText(
 
   const geminiKeys = collectProviderKeys(process.env, 'gemini');
   const models = preferCriticModel
-    ? ['gemini-4-hydrogen', 'gemini-3.1-flash-lite']
-    : ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
+    ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
+    : ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
 
   for (const model of models) {
     const ready = sharedKeyPool.getAvailableKeysForModel('gemini', model, process.env, Date.now(), true);
@@ -818,7 +818,7 @@ export async function performWebSearch(query: string, focus?: string): Promise<W
   const fullQuery = focus?.trim() ? `${query.trim()} (${focus.trim()})` : query.trim();
   const geminiKeys = collectProviderKeys(process.env, 'gemini');
 
-  for (const model of ['gemini-3.1-flash-lite', 'gemini-4-hydrogen']) {
+  for (const model of ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']) {
     const ready = sharedKeyPool.getAvailableKeysForModel('gemini', model, process.env, Date.now(), true);
     const attemptKeys = ready.length > 0 ? ready : geminiKeys;
     for (const apiKey of attemptKeys) {

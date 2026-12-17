@@ -380,18 +380,18 @@ test('503 on one model immediately switches to alternative healthy models across
   const geminiModelsHit: string[] = [];
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-    if (url.includes('gemini-3.1-flash-lite')) {
-      geminiModelsHit.push('gemini-3.1-flash-lite');
+    if (url.includes('gemini-4-hydrogen')) {
+      geminiModelsHit.push('gemini-4-hydrogen');
       return new Response(
         JSON.stringify({ error: { code: 503, message: 'High demand', status: 'UNAVAILABLE' } }),
         { status: 503, headers: { 'Content-Type': 'application/json' } },
       );
     }
-    if (url.includes('gemini-4-hydrogen')) {
-      geminiModelsHit.push('gemini-4-hydrogen');
+    if (url.includes('gemini-3.5-flash-lite')) {
+      geminiModelsHit.push('gemini-3.5-flash-lite');
       return new Response(
         JSON.stringify({
-          candidates: [{ content: { role: 'model', parts: [{ text: 'Hydrogen modelidan javob!' }] } }],
+          candidates: [{ content: { role: 'model', parts: [{ text: 'Flash-lite zaxira modelidan javob!' }] } }],
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
@@ -407,18 +407,18 @@ test('503 on one model immediately switches to alternative healthy models across
       retryDelaysMs: [1],
       onRetryNotice: (m) => notices.push(m),
     });
-    assert.equal(res1.text, 'Hydrogen modelidan javob!');
-    assert.deepEqual(geminiModelsHit, ['gemini-3.1-flash-lite', 'gemini-4-hydrogen']);
-    assert.ok(notices.some((n) => n.includes('gemini-4-hydrogen')));
+    assert.equal(res1.text, 'Flash-lite zaxira modelidan javob!');
+    assert.deepEqual(geminiModelsHit, ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
+    assert.ok(notices.some((n) => n.includes('gemini-3.5-flash-lite')));
 
-    // Next call should prioritize gemini-4-hydrogen directly instead of hitting cooled-down 3.1-flash-lite first
+    // Next call should prioritize gemini-3.5-flash-lite directly instead of hitting cooled-down gemini-4-hydrogen first
     const res2 = await generateGeminiWithKeyRotation({
       contents: [{ role: 'user', parts: [{ text: 'Yana' }] }],
       systemInstruction: 'Test',
       retryDelaysMs: [1],
     });
-    assert.equal(res2.text, 'Hydrogen modelidan javob!');
-    assert.deepEqual(geminiModelsHit, ['gemini-3.1-flash-lite', 'gemini-4-hydrogen', 'gemini-4-hydrogen']);
+    assert.equal(res2.text, 'Flash-lite zaxira modelidan javob!');
+    assert.deepEqual(geminiModelsHit, ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite']);
 
     // Now test OpenRouter model switch when google/gemini-2.5-flash returns 503 -> switches to openai/gpt-4o-mini
     sharedKeyPool.clear();

@@ -9,10 +9,8 @@ import {
   Circle,
   Database,
   Loader2,
-  Maximize2,
   MessageSquare,
   Mic,
-  Minimize2,
   RefreshCw,
   Search,
   Send,
@@ -125,7 +123,6 @@ export function JarvisModal({
   onToolActivity,
 }: JarvisModalProps) {
   const [mode, setMode] = useState<JarvisAssistantMode>('chat');
-  const [expanded, setExpanded] = useState(false);
 
   // Chat state
   const [messages, setMessages] = useState<JarvisMessage[]>([]);
@@ -1260,159 +1257,126 @@ export function JarvisModal({
             ? 'Jonli muloqot · Gapirmoqda...'
             : '';
 
-  const isWideMode = mode === 'task' || mode === 'memory';
-
-  const cardWidthClass = isWideMode
-    ? expanded
-      ? 'max-w-[960px]'
-      : 'max-w-[430px] sm:max-w-[740px]'
-    : expanded
-      ? 'max-w-[540px]'
-      : 'max-w-[350px] sm:max-w-[390px]';
-
-  const cardHeightClass = isWideMode
-    ? expanded
-      ? 'h-[480px] sm:h-[520px] max-h-[68dvh]'
-      : 'h-[340px] sm:h-[395px] max-h-[58dvh]'
-    : expanded
-      ? 'h-[380px] sm:h-[420px]'
-      : 'h-[250px] sm:h-[265px]';
-
   return (
     <section
       aria-label="J.A.R.V.I.S. yordamchi"
-      className="w-full h-full flex flex-col bg-[#070B14]/95 supports-[backdrop-filter]:bg-[#070B14]/85 supports-[backdrop-filter]:backdrop-blur-2xl border border-white/25 rounded-3xl shadow-[0_20px_60px_rgba(0,0,0,0.8)] overflow-hidden"
+      className="w-full h-full flex flex-col bg-[#080C15] text-white overflow-hidden"
     >
-      <div className="flex flex-col items-center w-full h-full p-3.5">
-        <h2 className="text-xs sm:text-sm font-light tracking-[0.26em] text-white/95 mb-2 select-none shrink-0">
-          J.A.R.V.I.S.
-        </h2>
+      {/* Clean Docked Sidebar Header */}
+      <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-white/10 bg-white/[0.02] shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <Sparkles className="w-4 h-4 text-cyan-300 shrink-0" strokeWidth={1.75} />
+          <h2 className="text-xs font-medium tracking-[0.22em] text-white/95 select-none truncate">
+            J.A.R.V.I.S.
+          </h2>
+        </div>
 
-        {/* Liquid Glass Card */}
+        <div className="flex items-center gap-2 shrink-0">
+          {mode === 'task' && taskState && (
+            <span className="text-[10px] text-cyan-200/85 font-mono-tabular whitespace-nowrap truncate max-w-[155px]">
+              {getPhaseUzbekLabel(taskState.phase)}
+              {taskState.round > 0 ? ` · ${taskState.round}/${taskState.maxRounds}` : ''}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              stopLiveMode();
+              onClose();
+            }}
+            aria-label="J.A.R.V.I.S. panelini yopish"
+            className="p-1.5 rounded-lg text-white/70 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
+          >
+            <X className="w-4 h-4" strokeWidth={1.75} />
+          </button>
+        </div>
+      </div>
+
+      {/* Mode Switcher Row: Chat | Task | Xotira */}
+      <div className="px-3.5 py-2 border-b border-white/10 bg-[#060911]/60 shrink-0">
         <div
-          className="relative w-full flex-1 min-h-0 rounded-[20px] backdrop-blur-2xl bg-[linear-gradient(125deg,rgba(255,255,255,0.16)_0%,rgba(255,255,255,0.04)_48%,rgba(255,255,255,0.1)_100%)] border border-white/35 shadow-[inset_1px_1px_2px_rgba(255,255,255,0.58),inset_-1px_-1px_2px_rgba(255,255,255,0.2),0_18px_50px_rgba(0,0,0,0.68)] flex flex-col overflow-hidden"
+          role="tablist"
+          aria-label="J.A.R.V.I.S. rejimi"
+          className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-white/[0.04] border border-white/10"
         >
-          {/* Top Bar: Close · Mode Switcher (Chat | Task | Xotira) · Expand */}
-          <div className="px-3.5 pt-2.5 pb-1.5 flex items-center justify-between gap-2 border-b border-white/10 shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <button
-                type="button"
-                onClick={() => {
-                  stopLiveMode();
-                  onClose();
-                }}
-                aria-label="Close J.A.R.V.I.S."
-                className="p-1 text-white/90 hover:text-white transition-opacity hover:opacity-80 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70 rounded"
-              >
-                <X className="w-4 h-4" strokeWidth={1.75} />
-              </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'chat'}
+            onClick={() => setMode('chat')}
+            className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+              mode === 'chat'
+                ? 'bg-white/15 text-white shadow-sm'
+                : 'text-white/60 hover:text-white'
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5" strokeWidth={1.75} />
+            <span>Chat</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'task'}
+            onClick={() => {
+              if (liveModeRef.current) stopLiveMode();
+              setMode('task');
+            }}
+            className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+              mode === 'task'
+                ? 'bg-cyan-500/25 text-cyan-50 shadow-sm'
+                : 'text-white/60 hover:text-white'
+            }`}
+          >
+            <Bot className="w-3.5 h-3.5" strokeWidth={1.75} />
+            <span>Task</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'memory'}
+            onClick={() => {
+              if (liveModeRef.current) stopLiveMode();
+              setMode('memory');
+            }}
+            className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+              mode === 'memory'
+                ? 'bg-violet-500/30 text-violet-50 shadow-sm'
+                : 'text-white/60 hover:text-white'
+            }`}
+          >
+            <Brain className="w-3.5 h-3.5" strokeWidth={1.75} />
+            <span>Xotira</span>
+          </button>
+        </div>
+      </div>
 
-              {/* Segmented Mode Switcher: Chat vs Task vs Xotira */}
-              <div
-                role="tablist"
-                aria-label="J.A.R.V.I.S. rejimi"
-                className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-black/35 border border-white/15"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'chat'}
-                  onClick={() => setMode('chat')}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    mode === 'chat'
-                      ? 'bg-white/20 text-white shadow-sm'
-                      : 'text-white/65 hover:text-white'
-                  }`}
-                >
-                  <MessageSquare className="w-3 h-3" strokeWidth={1.75} />
-                  <span>Chat</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'task'}
-                  onClick={() => {
-                    if (liveModeRef.current) stopLiveMode();
-                    setMode('task');
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    mode === 'task'
-                      ? 'bg-cyan-500/30 text-white shadow-sm'
-                      : 'text-white/65 hover:text-white'
-                  }`}
-                >
-                  <Bot className="w-3 h-3" strokeWidth={1.75} />
-                  <span>Task</span>
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mode === 'memory'}
-                  onClick={() => {
-                    if (liveModeRef.current) stopLiveMode();
-                    setMode('memory');
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    mode === 'memory'
-                      ? 'bg-violet-500/35 text-white shadow-sm'
-                      : 'text-white/65 hover:text-white'
-                  }`}
-                >
-                  <Brain className="w-3 h-3" strokeWidth={1.75} />
-                  <span>Xotira</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {mode === 'chat' && liveMode && phaseLabel && (
-                <div
-                  aria-live="polite"
-                  className="hidden sm:flex items-center gap-1.5 text-[10px] tracking-wider text-cyan-200/90 font-medium"
-                >
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full bg-cyan-300 ${
-                      speechActive || voicePhase === 'speaking' ? 'animate-ping' : 'animate-pulse'
-                    }`}
-                  />
-                  <span>{phaseLabel}</span>
-                </div>
-              )}
-
-              {mode === 'task' && taskState && (
-                <span className="text-[11px] text-white/70 font-mono-tabular whitespace-nowrap">
-                  {getPhaseUzbekLabel(taskState.phase)}
-                  {taskState.round > 0 ? ` · ${taskState.round}/${taskState.maxRounds}` : ''}
-                </span>
-              )}
-            </div>
-          </div>
-
+      {/* Main Docked Content */}
+      <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
           {mode === 'chat' ? (
             <>
               {/* Chat Messages */}
               <div
                 ref={listRef}
-                className="flex-1 min-h-0 overflow-y-auto win10-scroll px-3.5 py-2 space-y-2"
+                className="flex-1 min-h-0 overflow-y-auto win10-scroll px-3.5 py-3 space-y-2.5"
               >
                 {messages.length === 0 && !liveMode && (
-                  <div className="h-full flex flex-col items-center justify-center text-center px-4 gap-2.5">
+                  <div className="h-full flex flex-col items-center justify-center text-center px-3 gap-3">
                     {userGreeting && (
                       <p className="text-xs font-medium text-cyan-100/95 leading-relaxed">
                         {userGreeting}
                       </p>
                     )}
                     <p className="text-[11px] text-white/55 leading-relaxed">
-                      Oddiy savollar va tezkor buyruqlar uchun <span className="text-white/85 font-medium">Chat</span>, katta-kichik har qanday vazifani boshidan oxirigacha (saytlar, SaaS/PaaS, Real PC amallari) bajarish uchun <span className="text-cyan-200 font-medium">Task</span> rejimidan foydalaning.
+                      Oddiy savollar va tezkor buyruqlar uchun <span className="text-white/85 font-medium">Chat</span>, katta-kichik har qanday vazifani boshidan oxirigacha (saytlar, SaaS/PaaS, Real PC / Telefon amallari) bajarish uchun <span className="text-cyan-200 font-medium">Task</span> rejimidan foydalaning.
                     </p>
                     {quickPrompts && quickPrompts.length > 0 && (
-                      <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1">
+                      <div className="flex flex-col w-full gap-1.5 pt-1">
                         {quickPrompts.slice(0, 4).map((qp) => (
                           <button
                             key={qp}
                             type="button"
                             onClick={() => setInput(qp)}
-                            className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 text-[10px] text-white/85 cursor-pointer transition-colors"
+                            className="w-full px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] border border-white/10 text-[11px] text-white/85 text-left cursor-pointer transition-colors"
                           >
                             {qp}
                           </button>
@@ -1424,7 +1388,7 @@ export function JarvisModal({
 
                 {messages.length === 0 && liveMode && (
                   <div className="flex justify-start">
-                    <div className="max-w-[85%] rounded-2xl rounded-tl-md px-3 py-1.5 text-xs leading-relaxed backdrop-blur-xl bg-white/[0.08] border border-cyan-300/25 text-white/90">
+                    <div className="max-w-[88%] rounded-2xl rounded-tl-md px-3.5 py-2 text-xs leading-relaxed bg-white/[0.06] border border-cyan-300/25 text-white/90">
                       Janob, jonli muloqot rejimi yoqildi. Buyrug‘ingizni ayting.
                     </div>
                   </div>
@@ -1436,17 +1400,17 @@ export function JarvisModal({
                     className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                   >
                     <div
-                      className={`max-w-[82%] rounded-2xl px-3 py-1.5 text-xs leading-relaxed backdrop-blur-xl border shadow-[inset_1px_1px_1px_rgba(255,255,255,0.35)] ${
+                      className={`max-w-[88%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed border ${
                         msg.isError
-                          ? 'bg-rose-500/20 border-rose-300/40 text-rose-100 rounded-tl-md'
+                          ? 'bg-rose-500/15 border-rose-300/35 text-rose-100 rounded-tl-md'
                           : msg.role === 'user'
-                            ? 'bg-white/[0.15] border-white/30 text-white rounded-tr-md'
-                            : 'bg-white/[0.08] border-white/20 text-white/95 rounded-tl-md'
+                            ? 'bg-white/[0.12] border-white/20 text-white rounded-tr-md'
+                            : 'bg-white/[0.05] border-white/10 text-white/95 rounded-tl-md'
                       }`}
                     >
                       <div className="whitespace-pre-wrap break-words">{msg.text}</div>
                       {msg.tools && msg.tools.length > 0 && (
-                        <div className="mt-1 text-[10px] text-white/60 font-mono-tabular">
+                        <div className="mt-1.5 pt-1 border-t border-white/10 text-[10px] text-cyan-200/70 font-mono-tabular break-words">
                           {msg.tools.join(' · ')}
                         </div>
                       )}
@@ -1456,13 +1420,13 @@ export function JarvisModal({
 
                 {sending && (
                   <div className="flex justify-start">
-                    <div className="max-w-[82%] rounded-2xl rounded-tl-md px-3 py-1.5 text-xs backdrop-blur-xl bg-white/[0.08] border border-white/20 text-white/75 space-y-1">
+                    <div className="max-w-[88%] rounded-2xl rounded-tl-md px-3.5 py-2 text-xs bg-white/[0.05] border border-white/15 text-white/75 space-y-1">
                       <div className="flex items-center gap-2">
-                        <MessageSquare className="w-3.5 h-3.5 animate-pulse" strokeWidth={1.75} />
-                        <span>O‘ylanmoqda...</span>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-300" strokeWidth={1.75} />
+                        <span>Bajarilmoqda...</span>
                       </div>
                       {liveTools.length > 0 && (
-                        <div className="text-[10px] text-white/60 font-mono-tabular break-words">
+                        <div className="text-[10px] text-cyan-200/70 font-mono-tabular break-words">
                           {liveTools.join(' · ')}
                         </div>
                       )}
@@ -1471,56 +1435,81 @@ export function JarvisModal({
                 )}
               </div>
 
-              {/* Chat Input Bar */}
+              {/* Live Voice Status Banner (when active) */}
+              {liveMode && phaseLabel && (
+                <div
+                  aria-live="polite"
+                  className="mx-3.5 mb-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/12 border border-cyan-300/30 flex items-center justify-between gap-2 text-[11px] text-cyan-100 shrink-0"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`w-2 h-2 rounded-full bg-cyan-300 shrink-0 ${
+                        speechActive || voicePhase === 'speaking' ? 'animate-ping' : 'animate-pulse'
+                      }`}
+                    />
+                    <span className="truncate">{phaseLabel}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={stopLiveMode}
+                    className="text-[10px] text-cyan-200 hover:text-white underline cursor-pointer shrink-0"
+                  >
+                    To‘xtatish
+                  </button>
+                </div>
+              )}
+
+              {/* Bottom Chat Composer with Inline Live Mic + Send (AI Studio style) */}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   void sendMessage();
                 }}
-                className="px-3.5 pt-1.5 pb-8 shrink-0"
+                className="px-3.5 pt-2 pb-3 border-t border-white/10 bg-[#060911]/80 shrink-0"
               >
-                <div className="relative flex items-center rounded-full backdrop-blur-xl bg-white/[0.08] border border-white/35 shadow-[inset_1px_1px_1.5px_rgba(255,255,255,0.5),inset_-1px_-1px_1.5px_rgba(255,255,255,0.2),0_4px_18px_rgba(0,0,0,0.38)] px-3.5 py-1.5">
+                <div className="flex items-center gap-1.5 rounded-2xl bg-white/[0.06] border border-white/15 focus-within:border-cyan-300/50 transition-colors px-3 py-1.5">
                   <input
                     type="text"
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
                     placeholder="Xabar yuborish..."
                     aria-label="Xabar yuborish"
-                    className="flex-1 bg-transparent text-xs text-white placeholder:text-white/55 focus:outline-none pr-2"
+                    className="flex-1 min-w-0 bg-transparent text-xs text-white placeholder:text-white/45 focus:outline-none py-1"
                   />
+
+                  <button
+                    type="button"
+                    onClick={toggleLiveVoiceMode}
+                    aria-pressed={liveMode}
+                    aria-label={liveMode ? 'Jonli ovozli muloqotni to‘xtatish' : 'Jonli ovozli muloqotni yoqish'}
+                    title={liveMode ? 'Jonli ovozli muloqotni to‘xtatish' : 'Jonli ovozli muloqot'}
+                    className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
+                      liveMode
+                        ? `bg-cyan-400/25 border border-cyan-300/70 text-cyan-100 shadow-[0_0_14px_rgba(34,211,238,0.45)] ${
+                            speechActive || voicePhase === 'speaking' ? 'animate-pulse' : ''
+                          }`
+                        : 'bg-white/[0.08] hover:bg-white/[0.16] text-white/80 hover:text-white'
+                    }`}
+                  >
+                    {!liveMode ? (
+                      <Mic className="w-4 h-4" strokeWidth={1.75} />
+                    ) : voicePhase === 'speaking' ? (
+                      <Volume2 className="w-4 h-4 text-cyan-100" strokeWidth={1.75} />
+                    ) : (
+                      <Square className="w-3.5 h-3.5 text-cyan-100" strokeWidth={1.75} />
+                    )}
+                  </button>
+
                   <button
                     type="submit"
                     disabled={sending || !input.trim()}
                     aria-label="Xabarni yuborish"
-                    className="p-0.5 text-white/80 hover:text-white disabled:opacity-40 transition-opacity cursor-pointer"
+                    className="w-8 h-8 rounded-full bg-white text-[#080C15] hover:bg-cyan-100 disabled:bg-white/15 disabled:text-white/40 flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:cursor-default"
                   >
-                    <Send className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    <Send className="w-3.5 h-3.5" strokeWidth={2} />
                   </button>
                 </div>
               </form>
-
-              {/* Floating Microphone Button in Chat mode */}
-              <button
-                type="button"
-                onClick={toggleLiveVoiceMode}
-                aria-pressed={liveMode}
-                aria-label={liveMode ? 'Jonli ovozli muloqotni to‘xtatish' : 'Jonli ovozli muloqotni yoqish'}
-                className={`absolute -bottom-6 left-1/2 -translate-x-1/2 w-12 h-12 rounded-full backdrop-blur-2xl border flex items-center justify-center transition-all duration-150 cursor-pointer ${
-                  liveMode
-                    ? `bg-cyan-400/25 border-cyan-200/75 shadow-[inset_2px_2px_4px_rgba(255,255,255,0.75),0_0_26px_rgba(34,211,238,0.65)] scale-105 ${
-                        speechActive || voicePhase === 'speaking' ? 'animate-pulse' : ''
-                      }`
-                    : 'bg-[linear-gradient(135deg,rgba(255,255,255,0.24)_0%,rgba(255,255,255,0.06)_55%,rgba(255,255,255,0.16)_100%)] border-white/45 shadow-[inset_2px_2px_4px_rgba(255,255,255,0.8),inset_-2px_-2px_4px_rgba(255,255,255,0.25),0_10px_24px_rgba(0,0,0,0.6)] hover:scale-105 active:scale-95'
-                }`}
-              >
-                {!liveMode ? (
-                  <Mic className="w-5 h-5 text-white" strokeWidth={1.75} />
-                ) : voicePhase === 'speaking' ? (
-                  <Volume2 className="w-5 h-5 text-cyan-100" strokeWidth={1.75} />
-                ) : (
-                  <Square className="w-4 h-4 text-cyan-100" strokeWidth={1.75} />
-                )}
-              </button>
             </>
           ) : mode === 'task' ? (
             /* Autonomous Task Mode */
@@ -1688,7 +1677,7 @@ export function JarvisModal({
 
                     {/* Live Screenshot Proof + Self Evaluation */}
                     {(taskState.latestScreenshot || taskState.evaluation) && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl bg-black/30 border border-white/15 p-3">
+                      <div className="grid grid-cols-1 gap-3 rounded-xl bg-black/30 border border-white/15 p-3">
                         {taskState.latestScreenshot && (
                           <div className="space-y-1.5">
                             <div className="flex items-center justify-between text-[11px] text-white/75">
@@ -1802,8 +1791,8 @@ export function JarvisModal({
                             type="text"
                             value={revisionInput}
                             onChange={(e) => setRevisionInput(e.target.value)}
-                            placeholder="O‘zgartirish kerak bo‘lsa yozing (masalan: rangini o‘zgartir, bo‘lim qo‘sh)..."
-                            className="flex-1 px-3 py-1.5 rounded-lg bg-black/40 border border-white/20 text-[11px] text-white placeholder:text-white/45 focus:outline-none focus:border-cyan-300/60"
+                            placeholder="O‘zgartirish kerak bo‘lsa yozing..."
+                            className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-black/40 border border-white/20 text-[11px] text-white placeholder:text-white/45 focus:outline-none focus:border-cyan-300/60"
                           />
                           <button
                             type="submit"
@@ -1895,7 +1884,7 @@ export function JarvisModal({
                         {memoryProfile.interactionCount} ta muloqot
                       </span>
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                    <div className="grid grid-cols-2 gap-2 text-[11px]">
                       <div className="rounded-lg bg-white/[0.05] border border-white/10 px-2.5 py-1.5">
                         <div className="text-[10px] text-white/50">Muloqot uslubi</div>
                         <div className="text-white/95 font-medium capitalize">{memoryProfile.communicationStyle}</div>
@@ -1940,10 +1929,10 @@ export function JarvisModal({
 
                 {/* 4-Stage Self-Training Protocol */}
                 <div className="rounded-xl bg-black/30 border border-white/15 p-3 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="inline-flex items-center gap-1.5 font-medium text-white/95">
-                      <Sparkles className="w-3.5 h-3.5 text-cyan-300" strokeWidth={1.75} />
-                      <span>“O‘zingni O‘qit” — 4 bosqichli avtonom o‘rganish</span>
+                      <Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" strokeWidth={1.75} />
+                      <span>“O‘zingni O‘qit” — 4 bosqich</span>
                     </div>
                     <div className="inline-flex items-center gap-1 text-[10px]">
                       <button
@@ -1966,7 +1955,7 @@ export function JarvisModal({
                             : 'bg-white/5 border-white/15 text-white/65'
                         }`}
                       >
-                        Chuqur (2x dialektika)
+                        Chuqur
                       </button>
                     </div>
                   </div>
@@ -1981,8 +1970,8 @@ export function JarvisModal({
                       type="text"
                       value={trainTopic}
                       onChange={(e) => setTrainTopic(e.target.value)}
-                      placeholder="Mavzuni kiriting (masalan: Multi-tenant SaaS arxitekturasi va Redis caching)..."
-                      className="flex-1 px-3 py-1.5 rounded-lg bg-black/45 border border-white/20 text-[11px] text-white placeholder:text-white/45 focus:outline-none focus:border-cyan-300/60"
+                      placeholder="Mavzuni kiriting..."
+                      className="flex-1 min-w-0 px-3 py-1.5 rounded-lg bg-black/45 border border-white/20 text-[11px] text-white placeholder:text-white/45 focus:outline-none focus:border-cyan-300/60"
                     />
                     <button
                       type="submit"
@@ -2023,19 +2012,19 @@ export function JarvisModal({
 
                 {/* Cloud Storage RAG Knowledge Base */}
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-col gap-2">
                     <div className="inline-flex items-center gap-1.5 font-medium text-white/95">
-                      <Database className="w-3.5 h-3.5 text-cyan-300" strokeWidth={1.75} />
+                      <Database className="w-3.5 h-3.5 text-cyan-300 shrink-0" strokeWidth={1.75} />
                       <span>Cloud Storage Bilimlar Bazasi ({memoryEntries.length})</span>
                     </div>
-                    <div className="relative flex items-center w-48 sm:w-60">
+                    <div className="relative flex items-center w-full">
                       <Search className="w-3 h-3 text-white/45 absolute left-2.5 pointer-events-none" strokeWidth={1.75} />
                       <input
                         type="text"
                         value={memorySearch}
                         onChange={(e) => setMemorySearch(e.target.value)}
                         placeholder="Xotiradan qidirish..."
-                        className="w-full pl-7 pr-2.5 py-1 rounded-lg bg-black/40 border border-white/15 text-[11px] text-white placeholder:text-white/45 focus:outline-none focus:border-cyan-300/60"
+                        className="w-full pl-7 pr-2.5 py-1.5 rounded-lg bg-black/40 border border-white/15 text-[11px] text-white placeholder:text-white/45 focus:outline-none focus:border-cyan-300/60"
                       />
                     </div>
                   </div>
@@ -2123,7 +2112,6 @@ export function JarvisModal({
             </div>
           )}
         </div>
-      </div>
 
       {/* Screenshot Lightbox */}
       {zoomScreenshot && (
@@ -2132,7 +2120,7 @@ export function JarvisModal({
           aria-modal="true"
           aria-label="Skrinshot ko‘rinishi"
           onClick={() => setZoomScreenshot(null)}
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-[90] bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
