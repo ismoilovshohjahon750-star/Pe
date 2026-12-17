@@ -658,78 +658,14 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
-        {showingRealPc ? (
-          <Suspense
-            fallback={
-              <div className="flex-1 flex items-center justify-center text-xs text-white/60">
-                Real PC oynasi yuklanmoqda...
-              </div>
-            }
-          >
-            <RealWin10View
-              status={realAgentStatus}
-              frame={realAgentFrame}
-              allowRotate={!jarvisOpen}
-              onMoveAt={(x, y) =>
-                sendWs({ type: 'user:real_move', x, y })
-              }
-              onDragAt={(startX, startY, endX, endY, button) =>
-                sendWs({ type: 'user:real_drag', startX, startY, endX, endY, button })
-              }
-              onClickAt={(x, y, button) =>
-                sendWs({ type: 'user:real_click', x, y, button })
-              }
-              onScrollAt={(x, y, deltaY) =>
-                sendWs({ type: 'user:real_scroll', x, y, deltaY })
-              }
-              onTypeText={(text, enter) =>
-                sendWs({ type: 'user:real_type', text, enter })
-              }
-              onPressKey={(key) =>
-                sendWs({ type: 'user:real_key', key })
-              }
-              onUnlockPc={(payload) => unlockRealPc(payload)}
-              onPhoneAction={(action) =>
-                sendWs({ type: 'user:phone_action', action })
-              }
-              onInstagramAutoSkip={(payload) =>
-                sendWs({ type: 'user:instagram_auto_skip', ...payload })
-              }
-              onAudioSubscribe={(enabled, mutePcSpeaker) => {
-                desiredRealAudioRef.current = { enabled, mutePcSpeaker };
-                sendWs({ type: 'user:real_audio_subscribe', enabled, mutePcSpeaker });
-              }}
-              registerAudioHandler={(handler) => {
-                realAudioHandlerRef.current = handler;
-              }}
-              onOpenPcModal={() => setPcModalOpen(true)}
-            />
-          </Suspense>
-        ) : (
-          <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-[#070B14]">
-            <div className="max-w-md space-y-4">
-              <div className="w-12 h-12 rounded-2xl bg-cyan-500/25 border border-cyan-300/40 flex items-center justify-center mx-auto text-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.3)]">
-                <Smartphone className="w-6 h-6" strokeWidth={1.75} />
-              </div>
-              <h2 className="text-base font-semibold text-white">Real Kompyuter / Telefon Ekrani</h2>
-              <p className="text-xs text-slate-400 leading-relaxed">
-                Server boshqaruv paneli olib tashlandi. Ekranni ko'rish va boshqarish uchun yuqoridagi <span className="text-cyan-300 font-medium">Telefon / PC</span> tugmasini bosing va agentni ulang.
-              </p>
-              <button
-                type="button"
-                onClick={() => setPcModalOpen(true)}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-medium bg-cyan-500/25 hover:bg-cyan-500/35 border border-cyan-300/50 text-cyan-50 transition-colors cursor-pointer shadow-[0_0_16px_rgba(34,211,238,0.25)]"
-              >
-                <span>Telefon / PC Ulash</span>
-              </button>
-            </div>
-          </div>
-        )}
-
+      <main className="flex-1 min-h-0 flex flex-row overflow-hidden relative">
         {(jarvisMounted || jarvisOpen) && (
-          <Suspense fallback={null}>
-            <div className={`fixed right-4 top-16 bottom-4 w-[430px] max-w-[92vw] z-45 transition-all duration-200 ${jarvisOpen ? 'translate-x-0 opacity-100 pointer-events-auto' : 'translate-x-full opacity-0 pointer-events-none'}`}>
+          <aside
+            className={`w-[420px] lg:w-[450px] shrink-0 border-r border-white/10 bg-[#070B14] flex flex-col overflow-hidden transition-all duration-200 z-40 ${
+              jarvisOpen ? 'translate-x-0 opacity-100' : '-translate-x-full opacity-0 pointer-events-none absolute left-0 top-0 bottom-0'
+            }`}
+          >
+            <Suspense fallback={null}>
               <JarvisModal
                 open={jarvisOpen}
                 onClose={() => setJarvisOpen(false)}
@@ -737,9 +673,79 @@ export default function App() {
                 quickPrompts={effectiveSettings.quickPrompts}
                 pendingPrompt={pendingPrompt}
               />
-            </div>
-          </Suspense>
+            </Suspense>
+          </aside>
         )}
+
+        <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
+          {showingRealPc ? (
+            <Suspense
+              fallback={
+                <div className="flex-1 flex items-center justify-center text-xs text-white/60">
+                  Real PC oynasi yuklanmoqda...
+                </div>
+              }
+            >
+              <RealWin10View
+                status={realAgentStatus}
+                frame={realAgentFrame}
+                allowRotate={!jarvisOpen}
+                onMoveAt={(x, y) =>
+                  sendWs({ type: 'user:real_move', x, y })
+                }
+                onDragAt={(startX, startY, endX, endY, button) =>
+                  sendWs({ type: 'user:real_drag', startX, startY, endX, endY, button })
+                }
+                onClickAt={(x, y, button) =>
+                  sendWs({ type: 'user:real_click', x, y, button })
+                }
+                onScrollAt={(x, y, deltaY) =>
+                  sendWs({ type: 'user:real_scroll', x, y, deltaY })
+                }
+                onTypeText={(text, enter) =>
+                  sendWs({ type: 'user:real_type', text, enter })
+                }
+                onPressKey={(key) =>
+                  sendWs({ type: 'user:real_key', key })
+                }
+                onUnlockPc={(payload) => unlockRealPc(payload)}
+                onPhoneAction={(action) =>
+                  sendWs({ type: 'user:phone_action', action })
+                }
+                onInstagramAutoSkip={(payload) =>
+                  sendWs({ type: 'user:instagram_auto_skip', ...payload })
+                }
+                onAudioSubscribe={(enabled, mutePcSpeaker) => {
+                  desiredRealAudioRef.current = { enabled, mutePcSpeaker };
+                  sendWs({ type: 'user:real_audio_subscribe', enabled, mutePcSpeaker });
+                }}
+                registerAudioHandler={(handler) => {
+                  realAudioHandlerRef.current = handler;
+                }}
+                onOpenPcModal={() => setPcModalOpen(true)}
+              />
+            </Suspense>
+          ) : (
+            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-[#070B14]">
+              <div className="max-w-md space-y-4">
+                <div className="w-12 h-12 rounded-2xl bg-cyan-500/25 border border-cyan-300/40 flex items-center justify-center mx-auto text-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.3)]">
+                  <Smartphone className="w-6 h-6" strokeWidth={1.75} />
+                </div>
+                <h2 className="text-base font-semibold text-white">Real Kompyuter / Telefon Ekrani</h2>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Server boshqaruv paneli olib tashlandi. Ekranni ko'rish va boshqarish uchun yuqoridagi <span className="text-cyan-300 font-medium">Telefon / PC</span> tugmasini bosing va agentni ulang.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setPcModalOpen(true)}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-medium bg-cyan-500/25 hover:bg-cyan-500/35 border border-cyan-300/50 text-cyan-50 transition-colors cursor-pointer shadow-[0_0_16px_rgba(34,211,238,0.25)]"
+                >
+                  <span>Telefon / PC Ulash</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </main>
 
       {pcModalOpen && (
