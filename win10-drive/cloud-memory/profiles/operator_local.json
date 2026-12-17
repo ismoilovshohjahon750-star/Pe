@@ -1,7 +1,7 @@
 {
   "ownerEmail": "operator@local",
-  "interactionCount": 102,
-  "communicationStyle": "concise",
+  "interactionCount": 112,
+  "communicationStyle": "balanced",
   "technicalDepth": "advanced",
   "humorReceptivity": "moderate",
   "detectedMood": "focused",
@@ -16,5 +16,5 @@
   "hiddenIntentHypotheses": [],
   "proactivePredictions": [],
   "adaptationNotes": [],
-  "updatedAt": "2026-12-17T08:20:25.682Z"
+  "updatedAt": "2026-12-17T08:34:40.234Z"
 }

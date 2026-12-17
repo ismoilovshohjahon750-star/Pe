@@ -55,7 +55,7 @@ const OPENROUTER_CHAT_MODELS = [
 const OPENROUTER_STT_MODEL = 'google/gemini-2.5-flash';
 const OPENROUTER_TTS_MODEL = 'openai/gpt-4o-audio-preview';
 
-const MAX_TOOL_STEPS = 20;
+const MAX_TOOL_STEPS = 35;
 
 function createGeminiClient(apiKey: string): GoogleGenAI {
   const customBaseUrl = (process.env.GEMINI_BASE_URL || '').trim();

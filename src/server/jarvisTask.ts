@@ -26,8 +26,8 @@ import type {
   TaskScreenshotProof,
 } from '../desktop/taskTypes.ts';
 
-const MAX_AUTONOMOUS_ROUNDS = 5;
-const MAX_TASK_TOOL_STEPS = 34;
+const MAX_AUTONOMOUS_ROUNDS = 6;
+const MAX_TASK_TOOL_STEPS = 45;
 
 export type TaskDomain = 'web_automation' | 'build_local' | 'desktop_ops';
 
