@@ -36,6 +36,12 @@ import {
   focusMobileKeyboardInput,
   RemoteScreenKeyboardBridge,
 } from './RemoteScreenKeyboardBridge.tsx';
+import {
+  LIQUID_CARD,
+  LIQUID_FLOAT_BAR,
+  LIQUID_ICON_BTN,
+  LIQUID_PILL_BTN_PRIMARY,
+} from './liquidGlass.ts';
 
 type PhoneActionType =
   | 'next_reel'
@@ -608,7 +614,7 @@ export function RealWin10View({
       className={
         expanded
           ? 'fixed inset-0 z-[80] w-screen h-[100dvh] flex items-center justify-center bg-[#03060C] overflow-hidden focus:outline-none select-none'
-          : 'relative flex-1 min-h-0 w-full flex items-center justify-center bg-[#03060C] overflow-hidden focus:outline-none'
+          : 'relative flex-1 min-h-0 w-full flex items-center justify-center bg-transparent overflow-hidden focus:outline-none'
       }
     >
       {frame?.data ? (
@@ -733,9 +739,9 @@ export function RealWin10View({
               onClick={enterExpanded}
               aria-label="Ekranni kattalashtirish"
               title="Ekranni kattalashtirish (Chiqish: Ctrl+Shift+E)"
-              className="absolute top-3 right-3 z-30 inline-flex items-center justify-center w-9 h-9 rounded-full bg-[#0F172A]/85 supports-[backdrop-filter]:bg-white/10 supports-[backdrop-filter]:backdrop-blur-xl border border-white/25 text-white/85 hover:text-white hover:bg-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.45)] transition-all duration-150 cursor-pointer"
+              className={`absolute top-3 right-3 z-30 w-9 h-9 ${LIQUID_ICON_BTN}`}
             >
-              <Maximize2 className="w-4 h-4" strokeWidth={1.75} />
+              <Maximize2 className="w-4 h-4 relative z-10" strokeWidth={1.75} />
             </button>
           )}
 
@@ -743,7 +749,7 @@ export function RealWin10View({
             <div
               role="status"
               aria-live="polite"
-              className="pointer-events-none fixed top-3 left-1/2 -translate-x-1/2 z-[90] px-3.5 py-1.5 rounded-xl bg-[#0B1220]/90 supports-[backdrop-filter]:bg-[#0B1220]/75 supports-[backdrop-filter]:backdrop-blur-xl border border-cyan-300/35 text-[11px] font-medium text-cyan-100 shadow-[0_8px_24px_rgba(0,0,0,0.6)] whitespace-nowrap"
+              className={`pointer-events-none fixed top-3 left-1/2 -translate-x-1/2 z-[90] px-4 py-1.5 rounded-full ${LIQUID_FLOAT_BAR} border-cyan-200/35 text-[11px] font-medium text-cyan-50 whitespace-nowrap`}
             >
               Chiqish: Shift+Ctrl+E (Kompyuter) · Orqaga (Telefon)
             </div>
@@ -753,7 +759,7 @@ export function RealWin10View({
             <div
               role="status"
               aria-live="polite"
-              className="absolute top-3 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#0F172A]/90 supports-[backdrop-filter]:bg-[#0F172A]/75 supports-[backdrop-filter]:backdrop-blur-xl border border-amber-300/35 text-xs font-medium text-amber-100 shadow-[0_6px_20px_rgba(0,0,0,0.5)]"
+              className={`absolute top-3 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-2 px-4 py-1.5 rounded-full ${LIQUID_FLOAT_BAR} border-amber-300/35 text-xs font-medium text-amber-100`}
             >
               <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" aria-hidden="true" />
               <span>
@@ -772,7 +778,7 @@ export function RealWin10View({
               <div
                 onClick={(e) => e.stopPropagation()}
                 onKeyDown={(e) => e.stopPropagation()}
-                className="absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center justify-center gap-1.5 px-3 py-2 rounded-2xl bg-[#0B1220]/90 supports-[backdrop-filter]:bg-[#0B1220]/75 supports-[backdrop-filter]:backdrop-blur-2xl border border-pink-400/30 shadow-[0_10px_28px_rgba(0,0,0,0.55)] text-xs"
+                className={`absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center justify-center gap-1.5 px-3 py-2 rounded-2xl ${LIQUID_FLOAT_BAR} border-pink-300/30 text-xs`}
               >
                 <button
                   type="button"
@@ -858,7 +864,7 @@ export function RealWin10View({
               <div
                 onClick={(e) => e.stopPropagation()}
                 onKeyDown={(e) => e.stopPropagation()}
-                className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#0B1220]/90 supports-[backdrop-filter]:bg-[#0B1220]/75 supports-[backdrop-filter]:backdrop-blur-2xl border border-white/20 shadow-[0_8px_24px_rgba(0,0,0,0.6)]"
+                className={`absolute bottom-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-full ${LIQUID_FLOAT_BAR}`}
               >
                 <button
                   type="button"
@@ -923,7 +929,7 @@ export function RealWin10View({
               onSubmit={handleUnlockSubmit}
               onKeyDown={(e) => e.stopPropagation()}
               aria-label="Windows qulfini ochish"
-              className="absolute bottom-14 sm:bottom-3 left-1/2 -translate-x-1/2 z-20 w-[calc(100%-1.5rem)] max-w-md flex flex-wrap sm:flex-nowrap items-center gap-2 px-3 py-2 rounded-2xl bg-[#0B1220]/92 supports-[backdrop-filter]:bg-[#0B1220]/80 supports-[backdrop-filter]:backdrop-blur-2xl border border-cyan-300/35 shadow-[0_12px_32px_rgba(0,0,0,0.65)]"
+              className={`absolute bottom-14 sm:bottom-3 left-1/2 -translate-x-1/2 z-20 w-[calc(100%-1.5rem)] max-w-md flex flex-wrap sm:flex-nowrap items-center gap-2 px-3 py-2 rounded-2xl ${LIQUID_FLOAT_BAR} border-cyan-200/35`}
             >
               <button
                 type="button"
@@ -1096,21 +1102,21 @@ export function RealWin10View({
           />
         </>
       ) : (
-        <div className="text-center space-y-3 p-6 max-w-md">
-          <div className="text-sm font-medium text-slate-100">
+        <div className={`${LIQUID_CARD} rounded-3xl text-center space-y-4 p-7 sm:p-8 max-w-md mx-4 border-white/[0.17]`}>
+          <div className="text-base font-semibold text-white tracking-tight">
             Telefon yoki haqiqiy kompyuter ekrani kutilmoqda...
           </div>
-          <p className="text-xs text-slate-400 leading-relaxed">
+          <p className="text-xs text-white/65 leading-relaxed">
             Android telefoningizda (Termux / ADB) <span className="font-mono text-cyan-200">jarvis-phone-agent.sh</span> ni yoki Windows / Kali Linux kompyuteringizda agentni ishga tushiring — jonli ekran shu yerda ochiladi.
           </p>
           {onOpenPcModal && (
             <button
               type="button"
               onClick={onOpenPcModal}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-300/45 text-cyan-100 transition-colors cursor-pointer"
+              className={`${LIQUID_PILL_BTN_PRIMARY} py-2.5 mx-auto`}
             >
-              <span>Telefon / PC Ulash</span>
-              <ChevronRight className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <span className="relative z-10">Telefon / PC Ulash</span>
+              <ChevronRight className="w-3.5 h-3.5 relative z-10" strokeWidth={1.75} />
             </button>
           )}
         </div>

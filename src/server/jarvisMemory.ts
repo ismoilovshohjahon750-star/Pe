@@ -168,7 +168,7 @@ function readKnowledgeIndex(memoryRoot = DEFAULT_MEMORY_ROOT): KnowledgeEntry[] 
 
 function writeKnowledgeIndex(entries: KnowledgeEntry[], memoryRoot = DEFAULT_MEMORY_ROOT): void {
   const { indexPath } = getStorageDirs(memoryRoot);
-  const tmpPath = `${indexPath}.tmp`;
+  const tmpPath = `${indexPath}.tmp.${process.pid}.${crypto.randomBytes(3).toString('hex')}`;
   fs.writeFileSync(tmpPath, JSON.stringify({ entries }, null, 2), 'utf8');
   fs.renameSync(tmpPath, indexPath);
 }
@@ -192,7 +192,9 @@ export function saveCloudKnowledge(
   const slug = slugifyTopic(input.topic);
   const stamp = formatTimestampForFilename(now);
   const id = `${slug}_${stamp}_${crypto.randomBytes(2).toString('hex')}`;
-  const filename = `${slug}_${stamp}.md`;
+  const defaultFilename = `${slug}_${stamp}.md`;
+  const defaultPath = resolveConfinedKnowledgeFile(knowledgeDir, defaultFilename);
+  const filename = fs.existsSync(defaultPath) ? `${id}.md` : defaultFilename;
   const filePath = resolveConfinedKnowledgeFile(knowledgeDir, filename);
 
   const cleanTags = Array.from(
@@ -473,7 +475,7 @@ function savePsychProfile(profile: PsychologicalProfile, memoryRoot = DEFAULT_ME
     ...profile,
     updatedAt: new Date().toISOString(),
   };
-  const tmpPath = `${filePath}.tmp`;
+  const tmpPath = `${filePath}.tmp.${process.pid}.${crypto.randomBytes(3).toString('hex')}`;
   fs.writeFileSync(tmpPath, JSON.stringify(updated, null, 2), 'utf8');
   fs.renameSync(tmpPath, filePath);
   return updated;
@@ -768,9 +770,7 @@ export async function generateTrainingText(
   }
 
   const geminiKeys = collectProviderKeys(process.env, 'gemini');
-  const models = preferCriticModel
-    ? ['gemini-4-hydrogen', 'gemini-3.5-flash-lite']
-    : ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
+  const models = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'];
 
   for (const model of models) {
     const ready = sharedKeyPool.getAvailableKeysForModel('gemini', model, process.env, Date.now(), true);

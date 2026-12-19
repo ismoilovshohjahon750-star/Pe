@@ -332,7 +332,15 @@ export async function generateGeminiWithKeyRotation(params: {
             sharedKeyPool.markFailed('gemini', apiKey, info.cooldownMs);
             continue;
           }
-          if (info.status === 404 || info.status === 400) {
+          const errMsgLower = String((err as Error)?.message || '').toLowerCase();
+          const isModelUnsupported =
+            info.status === 404 ||
+            (info.status === 400 &&
+              (errMsgLower.includes('model') ||
+                errMsgLower.includes('not found') ||
+                errMsgLower.includes('not supported') ||
+                errMsgLower.includes('deprecated')));
+          if (isModelUnsupported) {
             geminiModelCooldowns.set(model, Date.now() + 5 * 60_000);
             sharedKeyPool.markModelFailed('gemini', model, apiKey, 5 * 60_000);
             break;
@@ -1027,10 +1035,20 @@ async function runOpenAiProviderChat(
     for (const call of toolCalls) {
       const toolName = call.function?.name || '';
       let parsedArgs: Record<string, unknown> = {};
-      try {
-        parsedArgs = call.function?.arguments ? (JSON.parse(call.function.arguments) as Record<string, unknown>) : {};
-      } catch {
-        parsedArgs = {};
+      if (call.function?.arguments) {
+        try {
+          parsedArgs = JSON.parse(call.function.arguments) as Record<string, unknown>;
+        } catch (parseErr) {
+          const errMsg = `Invalid JSON tool arguments for ${toolName}: ${(parseErr as Error).message}`;
+          toolOutcomes.push({ name: toolName, ok: false, error: errMsg });
+          params.onEvent?.({ type: 'tool_done', tool: toolName, ok: false });
+          messages.push({
+            role: 'tool',
+            tool_call_id: call.id,
+            content: JSON.stringify({ ok: false, error: errMsg }),
+          });
+          continue;
+        }
       }
       params.executedTools.push(toolName);
       params.onEvent?.({ type: 'tool_start', tool: toolName });
@@ -1579,153 +1597,173 @@ export async function runJarvisChat(
 
     let lastError: unknown;
 
-  if (
-    getOrderedKeysForAttempt('gemini').length > 0 &&
-    !(isGeminiLocationTemporarilyBlocked() && hasBackupProvidersReady())
-  ) {
-    try {
-      const toolOutcomes: ToolOutcome[] = [];
-      let response = await generateGeminiWithKeyRotation({
-        contents,
-        systemInstruction,
-        toolDeclarations,
-      });
+    if (
+      getOrderedKeysForAttempt('gemini').length > 0 &&
+      !(isGeminiLocationTemporarilyBlocked() && hasBackupProvidersReady())
+    ) {
+      try {
+        const toolOutcomes: ToolOutcome[] = [];
+        let response = await generateGeminiWithKeyRotation({
+          contents,
+          systemInstruction,
+          toolDeclarations,
+        });
 
-      if (!response.functionCalls || response.functionCalls.length === 0) {
-        const draftText = extractVisibleModelText(
-          response.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined,
-          response.text,
-        );
-        if (isLikelyActionRequest(message) || looksLikeCompletedClaim(draftText)) {
-          const retryContents: Content[] = [
-            ...contents,
-            { role: 'model', parts: [{ text: draftText || 'Tushundim.' }] },
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: 'DIQQAT: Siz hali birorta ham tool/function call chaqirmadingiz! Faqat matn bilan "bajarildi" demang. Hozirning o‘zida tegishli MCP vositasini chaqiring.',
-                },
-              ],
-            },
-          ];
-          try {
-            const retried = await generateGeminiWithKeyRotation({
-              contents: retryContents,
-              systemInstruction,
-              toolDeclarations,
-              toolConfig: {
-                functionCallingConfig: { mode: FunctionCallingConfigMode.ANY },
+        if (!response.functionCalls || response.functionCalls.length === 0) {
+          const draftText = extractVisibleModelText(
+            response.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined,
+            response.text,
+          );
+          if (isLikelyActionRequest(message) || looksLikeCompletedClaim(draftText)) {
+            const retryContents: Content[] = [
+              ...contents,
+              { role: 'model', parts: [{ text: draftText || 'Tushundim.' }] },
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: 'DIQQAT: Siz hali birorta ham tool/function call chaqirmadingiz! Faqat matn bilan "bajarildi" demang. Hozirning o‘zida tegishli MCP vositasini chaqiring.',
+                  },
+                ],
               },
-            });
-            if (retried.functionCalls && retried.functionCalls.length > 0) {
-              contents.splice(0, contents.length, ...retryContents);
-              response = retried;
+            ];
+            try {
+              const retried = await generateGeminiWithKeyRotation({
+                contents: retryContents,
+                systemInstruction,
+                toolDeclarations,
+                toolConfig: {
+                  functionCallingConfig: { mode: FunctionCallingConfigMode.ANY },
+                },
+              });
+              if (retried.functionCalls && retried.functionCalls.length > 0) {
+                contents.splice(0, contents.length, ...retryContents);
+                response = retried;
+              }
+            } catch {
+              // If forced tool mode isn't supported on a fallback model, guardEmptyExecutionReply protects below
             }
-          } catch {
-            // If forced tool mode isn't supported on a fallback model, guardEmptyExecutionReply protects below
           }
         }
-      }
 
-      for (let step = 0; step < MAX_TOOL_STEPS; step += 1) {
-        const calls = response.functionCalls;
-        if (!calls || calls.length === 0) break;
+        let lastErrorSig = '';
+        let repeatedErrorCount = 0;
 
-        const modelContent = response.candidates?.[0]?.content;
-        if (modelContent) {
-          contents.push(modelContent);
-        }
+        for (let step = 0; step < MAX_TOOL_STEPS; step += 1) {
+          const calls = response.functionCalls;
+          if (!calls || calls.length === 0) break;
 
-        const responseParts: Part[] = [];
-        for (const call of calls) {
-          const toolName = call.name || '';
-          const toolArgs = (call.args || {}) as Record<string, unknown>;
-          executedTools.push(toolName);
-          onEvent?.({ type: 'tool_start', tool: toolName });
-          try {
-            const execRes = await executeDesktopTool(toolName, toolArgs, screenW, screenH);
-            const ok = Boolean(execRes.responsePayload.ok);
-            toolOutcomes.push({
-              name: toolName,
-              ok,
-              ...(ok ? {} : { error: execRes.responsePayload.output }),
-            });
-            onEvent?.({ type: 'tool_done', tool: toolName, ok });
-            responseParts.push({
-              functionResponse: {
-                ...(call.id ? { id: call.id } : {}),
+          const modelContent = response.candidates?.[0]?.content;
+          if (modelContent) {
+            contents.push(modelContent);
+          }
+
+          const responseParts: Part[] = [];
+          let stepFailed = false;
+          let stepErrorSig = '';
+          for (const call of calls) {
+            const toolName = call.name || '';
+            const toolArgs = (call.args || {}) as Record<string, unknown>;
+            executedTools.push(toolName);
+            onEvent?.({ type: 'tool_start', tool: toolName });
+            try {
+              const execRes = await executeDesktopTool(toolName, toolArgs, screenW, screenH);
+              const ok = Boolean(execRes.responsePayload.ok);
+              if (!ok) {
+                stepFailed = true;
+                stepErrorSig = `${toolName}:${String(execRes.responsePayload.output || '').slice(0, 80)}`;
+              }
+              toolOutcomes.push({
                 name: toolName,
-                response: execRes.responsePayload,
-              },
-            });
-            for (const img of execRes.images) {
+                ok,
+                ...(ok ? {} : { error: execRes.responsePayload.output }),
+              });
+              onEvent?.({ type: 'tool_done', tool: toolName, ok });
               responseParts.push({
-                inlineData: {
-                  mimeType: img.mimeType,
-                  data: img.data,
+                functionResponse: {
+                  ...(call.id ? { id: call.id } : {}),
+                  name: toolName,
+                  response: execRes.responsePayload,
+                },
+              });
+              for (const img of execRes.images) {
+                responseParts.push({
+                  inlineData: {
+                    mimeType: img.mimeType,
+                    data: img.data,
+                  },
+                });
+              }
+            } catch (err) {
+              const errMsg = (err as Error).message;
+              stepFailed = true;
+              stepErrorSig = `${toolName}:${errMsg.slice(0, 80)}`;
+              toolOutcomes.push({ name: toolName, ok: false, error: errMsg });
+              onEvent?.({ type: 'tool_done', tool: toolName, ok: false });
+              responseParts.push({
+                functionResponse: {
+                  ...(call.id ? { id: call.id } : {}),
+                  name: toolName,
+                  response: { ok: false, error: errMsg },
                 },
               });
             }
-          } catch (err) {
-            const errMsg = (err as Error).message;
-            toolOutcomes.push({ name: toolName, ok: false, error: errMsg });
-            onEvent?.({ type: 'tool_done', tool: toolName, ok: false });
-            responseParts.push({
-              functionResponse: {
-                ...(call.id ? { id: call.id } : {}),
-                name: toolName,
-                response: { ok: false, error: errMsg },
-              },
-            });
           }
+
+          if (stepFailed && stepErrorSig && stepErrorSig === lastErrorSig) {
+            repeatedErrorCount += 1;
+          } else {
+            lastErrorSig = stepFailed ? stepErrorSig : '';
+            repeatedErrorCount = stepFailed ? 1 : 0;
+          }
+
+          contents.push({ role: 'user', parts: responseParts });
+          const stopTools = step === MAX_TOOL_STEPS - 1 || repeatedErrorCount >= 3;
+          response = await generateGeminiWithKeyRotation({
+            contents,
+            systemInstruction,
+            toolDeclarations: stopTools ? undefined : toolDeclarations,
+          });
+          if (repeatedErrorCount >= 3) break;
         }
 
-        contents.push({ role: 'user', parts: responseParts });
-        response = await generateGeminiWithKeyRotation({
-          contents,
+        const rawReply = extractJarvisReplyText(
+          response.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined,
+          response.text,
+          executedTools.length > 0,
+        );
+
+        return {
+          reply: guardEmptyExecutionReply(rawReply, toolOutcomes, message),
+          executedTools,
+        };
+      } catch (err) {
+        lastError = err;
+        const info = classifyUpstreamFailure(err);
+        if (info.status === 400 && !info.locationUnsupported) {
+          throw err;
+        }
+      }
+    }
+
+    for (const fallbackProvider of ['groq', 'openrouter'] as const) {
+      if (getOrderedKeysForAttempt(fallbackProvider).length === 0) continue;
+      try {
+        return await runOpenAiProviderChat(fallbackProvider, {
+          message,
+          history,
+          activeFrame,
           systemInstruction,
-          toolDeclarations: step === MAX_TOOL_STEPS - 1 ? undefined : toolDeclarations,
+          toolDeclarations,
+          screenW,
+          screenH,
+          executedTools: [],
+          onEvent,
         });
-      }
-
-      const rawReply = extractJarvisReplyText(
-        response.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined,
-        response.text,
-        executedTools.length > 0,
-      );
-
-      return {
-        reply: guardEmptyExecutionReply(rawReply, toolOutcomes, message),
-        executedTools,
-      };
-    } catch (err) {
-      lastError = err;
-      const info = classifyUpstreamFailure(err);
-      if (info.status === 400 && !info.locationUnsupported) {
-        throw err;
+      } catch (err) {
+        lastError = err;
       }
     }
-  }
-
-  for (const fallbackProvider of ['groq', 'openrouter'] as const) {
-    if (getOrderedKeysForAttempt(fallbackProvider).length === 0) continue;
-    try {
-      return await runOpenAiProviderChat(fallbackProvider, {
-        message,
-        history,
-        activeFrame,
-        systemInstruction,
-        toolDeclarations,
-        screenW,
-        screenH,
-        executedTools: [],
-        onEvent,
-      });
-    } catch (err) {
-      lastError = err;
-    }
-  }
 
     throw lastError || new Error('Barcha AI API provayderlari band yoki limiti tugagan.');
   });

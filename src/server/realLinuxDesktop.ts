@@ -140,7 +140,11 @@ class RealLinuxDesktopManager {
         const proc = this.ffmpegProc;
         this.ffmpegProc = null;
         this.frameTimes = [];
-        proc.kill('SIGTERM');
+        try {
+          proc.kill('SIGTERM');
+        } catch {
+          // ignore
+        }
         if (this.status.fps !== 0) {
           this.status = { ...this.status, fps: 0 };
           this.emitStatus();
@@ -786,6 +790,10 @@ class RealLinuxDesktopManager {
     );
     this.pacatProc = proc;
     this.micBackpressure = false;
+    proc.stdin?.on('error', () => {
+      // Prevent EPIPE from crashing the server when pacat exits mid-stream
+      this.micBackpressure = false;
+    });
     proc.stdin?.on('drain', () => {
       this.micBackpressure = false;
     });
@@ -854,9 +862,13 @@ class RealLinuxDesktopManager {
     if (!stdin || stdin.destroyed || this.micBackpressure) return;
     const pcm = Buffer.from(base64Pcm, 'base64');
     if (pcm.length === 0 || pcm.length > 32768) return;
-    const ok = stdin.write(pcm);
-    if (!ok) {
-      this.micBackpressure = true;
+    try {
+      const ok = stdin.write(pcm);
+      if (!ok) {
+        this.micBackpressure = true;
+      }
+    } catch {
+      this.micBackpressure = false;
     }
   }
 
@@ -1467,6 +1479,11 @@ class RealLinuxDesktopManager {
 
     ff.stdout?.on('data', (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk]);
+      // Guard against unbounded buffer growth on corrupted streams
+      if (buffer.length > 5 * 1024 * 1024) {
+        buffer = Buffer.alloc(0);
+        return;
+      }
       // Extract complete JPEG frames bounded by FFD8 .. FFD9
       while (true) {
         const start = buffer.indexOf(JPEG_SOI);
@@ -1798,7 +1815,7 @@ class RealLinuxDesktopManager {
     await this.ensureStarted();
     const cwd = opts?.cwd ? this.resolveLinuxPath(opts.cwd) : '/root';
     if (opts?.background) {
-      const child = spawn('bash', ['-lc', command], {
+      const child = this.spawnSafe('bash', ['-lc', command], {
         cwd,
         env: this.env(),
         stdio: 'ignore',
@@ -2067,12 +2084,13 @@ class RealLinuxDesktopManager {
     this.stopMicPlayback();
     const ff = this.ffmpegProc;
     this.ffmpegProc = null;
-    this.pulseProc?.kill('SIGTERM');
-    ff?.kill('SIGTERM');
-    this.pcmanfmProc?.kill('SIGTERM');
-    this.tint2Proc?.kill('SIGTERM');
-    this.openboxProc?.kill('SIGTERM');
-    this.xvfbProc?.kill('SIGTERM');
+    for (const proc of [this.pulseProc, ff, this.pcmanfmProc, this.tint2Proc, this.openboxProc, this.xvfbProc]) {
+      try {
+        proc?.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+    }
     this.pulseProc = null;
     this.pcmanfmProc = null;
     this.tint2Proc = null;

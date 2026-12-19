@@ -22,6 +22,8 @@ import {
   LIQUID_MODAL_BACKDROP,
   LIQUID_MODAL_SHELL,
   LIQUID_PILL_BTN,
+  LIQUID_SEGMENTED_TAB_IDLE,
+  LIQUID_SEGMENTED_TRACK,
 } from './liquidGlass.ts';
 
 interface PcConnectModalProps {
@@ -292,14 +294,14 @@ export function PcConnectModal({
           )}
 
           {/* Tabs */}
-          <div className="grid grid-cols-3 gap-2">
+          <div className={`grid grid-cols-3 gap-1.5 ${LIQUID_SEGMENTED_TRACK}`}>
             <button
               type="button"
               onClick={() => setActiveTab('phone')}
-              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-2xl border text-xs font-semibold transition-all cursor-pointer ${
+              className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold transition-all duration-150 cursor-pointer ${
                 activeTab === 'phone'
-                  ? 'bg-pink-500/25 border-pink-400/60 text-white shadow-[0_0_18px_rgba(236,72,153,0.25)]'
-                  : 'bg-white/[0.04] border-white/15 text-white/70 hover:text-white hover:bg-white/[0.08]'
+                  ? 'bg-pink-400/22 border border-pink-200/38 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.34),0_6px_18px_rgba(236,72,153,0.2)]'
+                  : LIQUID_SEGMENTED_TAB_IDLE
               }`}
             >
               <Smartphone className="w-4 h-4 text-pink-300" strokeWidth={1.75} />
@@ -308,10 +310,10 @@ export function PcConnectModal({
             <button
               type="button"
               onClick={() => setActiveTab('windows')}
-              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-2xl border text-xs font-semibold transition-all cursor-pointer ${
+              className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold transition-all duration-150 cursor-pointer ${
                 activeTab === 'windows'
-                  ? 'bg-cyan-500/25 border-cyan-400/60 text-white shadow-[0_0_18px_rgba(34,211,238,0.25)]'
-                  : 'bg-white/[0.04] border-white/15 text-white/70 hover:text-white hover:bg-white/[0.08]'
+                  ? 'bg-cyan-400/22 border border-cyan-200/38 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.34),0_6px_18px_rgba(34,211,238,0.2)]'
+                  : LIQUID_SEGMENTED_TAB_IDLE
               }`}
             >
               <Monitor className="w-4 h-4 text-cyan-300" strokeWidth={1.75} />
@@ -320,10 +322,10 @@ export function PcConnectModal({
             <button
               type="button"
               onClick={() => setActiveTab('kali')}
-              className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-2xl border text-xs font-semibold transition-all cursor-pointer ${
+              className={`flex items-center justify-center gap-2 py-2 px-3 rounded-xl text-xs font-semibold transition-all duration-150 cursor-pointer ${
                 activeTab === 'kali'
-                  ? 'bg-emerald-500/25 border-emerald-400/60 text-white shadow-[0_0_18px_rgba(52,211,153,0.25)]'
-                  : 'bg-white/[0.04] border-white/15 text-white/70 hover:text-white hover:bg-white/[0.08]'
+                  ? 'bg-emerald-400/22 border border-emerald-200/38 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.34),0_6px_18px_rgba(52,211,153,0.2)]'
+                  : LIQUID_SEGMENTED_TAB_IDLE
               }`}
             >
               <Terminal className="w-4 h-4 text-emerald-300" strokeWidth={1.75} />

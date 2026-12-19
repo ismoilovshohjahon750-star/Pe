@@ -5,6 +5,7 @@ import {
   KEYBOARD_SENTINEL,
   mapKeyboardEventToRemoteAction,
 } from '../utils/remoteKeyboard.ts';
+import { LIQUID_ICON_BTN } from './liquidGlass.ts';
 
 interface RemoteScreenKeyboardBridgeProps {
   inputRef: RefObject<HTMLInputElement | null>;
@@ -251,13 +252,13 @@ export function RemoteScreenKeyboardBridge({
           aria-pressed={keyboardFocused}
           aria-label={keyboardFocused ? 'Klaviaturani yopish' : 'Ekran klaviaturasini ochish'}
           title={keyboardFocused ? 'Klaviaturani yopish' : 'Klaviatura'}
-          className={`absolute bottom-3 right-3 z-20 inline-flex items-center justify-center w-9 h-9 rounded-full border transition-all duration-150 cursor-pointer ${
+          className={`absolute bottom-3 right-3 z-20 w-9 h-9 ${
             keyboardFocused
-              ? 'bg-cyan-500/35 border-cyan-300/75 text-cyan-100 shadow-[0_0_18px_rgba(34,211,238,0.45)]'
-              : 'bg-[#0F172A]/85 supports-[backdrop-filter]:bg-white/10 supports-[backdrop-filter]:backdrop-blur-xl border-white/25 text-white/85 hover:text-white hover:bg-white/20 shadow-[0_4px_14px_rgba(0,0,0,0.45)]'
+              ? 'inline-flex items-center justify-center rounded-full bg-cyan-400/30 backdrop-blur-xl border border-cyan-200/65 text-cyan-50 shadow-[inset_0_1px_0_rgba(255,255,255,0.4),0_0_20px_rgba(34,211,238,0.42)] transition-all duration-150 cursor-pointer'
+              : LIQUID_ICON_BTN
           }`}
         >
-          <Keyboard className="w-4 h-4" strokeWidth={1.75} />
+          <Keyboard className="w-4 h-4 relative z-10" strokeWidth={1.75} />
         </button>
       )}
     </>

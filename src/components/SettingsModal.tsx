@@ -25,11 +25,17 @@ import type {
 import type { ExecutionTarget, RealAgentStatus } from '../desktop/bridge.ts';
 import {
   LIQUID_CARD,
+  LIQUID_CARD_SUBTLE,
   LIQUID_ICON_BTN,
   LIQUID_INPUT,
   LIQUID_MODAL_BACKDROP,
   LIQUID_MODAL_SHELL,
   LIQUID_PILL_BTN,
+  LIQUID_PILL_BTN_PRIMARY,
+  LIQUID_SEGMENTED_TAB_ACTIVE,
+  LIQUID_SEGMENTED_TAB_IDLE,
+  LIQUID_SEGMENTED_TRACK,
+  LIQUID_SELECT,
 } from './liquidGlass';
 import { authFetch } from '../utils/siteAuthClient.ts';
 
@@ -83,7 +89,7 @@ export function SettingsModal({
   const [openRouterText, setOpenRouterText] = useState('');
   const [saving, setSaving] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   // Personalization form state
   const [fullName, setFullName] = useState(userSettings.fullName);
@@ -154,12 +160,12 @@ export function SettingsModal({
       if (!res.ok || data.error) {
         throw new Error(data.error || 'Saqlashda xatolik yuz berdi');
       }
-      setMessage('API kalitlari muvaffaqiyatli saqlandi va faollashtirildi!');
+      setMessage({ kind: 'ok', text: 'API kalitlari muvaffaqiyatli saqlandi va faollashtirildi!' });
       setTimeout(() => {
         onClose();
       }, 1200);
     } catch (err) {
-      setMessage((err as Error).message || 'Xatolik yuz berdi');
+      setMessage({ kind: 'err', text: (err as Error).message || 'Xatolik yuz berdi' });
     } finally {
       setSaving(false);
     }
@@ -188,9 +194,9 @@ export function SettingsModal({
         quickPrompts: parsedPrompts,
         updatedAt: new Date().toISOString(),
       });
-      setMessage('Foydalanuvchi moslashuvi muvaffaqiyatli saqlandi!');
+      setMessage({ kind: 'ok', text: 'Foydalanuvchi moslashuvi muvaffaqiyatli saqlandi!' });
     } catch (err) {
-      setMessage((err as Error).message || 'Moslashuvni saqlashda xatolik yuz berdi.');
+      setMessage({ kind: 'err', text: (err as Error).message || 'Moslashuvni saqlashda xatolik yuz berdi.' });
     } finally {
       setSaving(false);
     }
@@ -209,9 +215,9 @@ export function SettingsModal({
       });
       setNoteTitle('');
       setNoteContent('');
-      setMessage('Shaxsiy shablon/eslatma muvaffaqiyatli saqlandi!');
+      setMessage({ kind: 'ok', text: 'Shaxsiy shablon/eslatma muvaffaqiyatli saqlandi!' });
     } catch (err) {
-      setMessage((err as Error).message || 'Saqlashda xatolik.');
+      setMessage({ kind: 'err', text: (err as Error).message || 'Saqlashda xatolik.' });
     } finally {
       setSavingNote(false);
     }
@@ -244,16 +250,16 @@ export function SettingsModal({
         </div>
 
         {/* Section Switcher Tabs */}
-        <div className="px-5 pt-3 pb-2 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
-          <div className="inline-flex items-center gap-1 p-0.5 rounded-xl bg-black/35 border border-white/15">
+        <div className="px-5 pt-3 pb-2.5 border-b border-white/[0.1] flex items-center justify-between gap-2 shrink-0">
+          <div className={`inline-flex items-center gap-1 ${LIQUID_SEGMENTED_TRACK}`}>
             <button
               type="button"
               onClick={() => {
                 setMessage(null);
                 setActiveTab('system');
               }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                activeTab === 'system' ? 'bg-white/20 text-white' : 'text-white/65 hover:text-white'
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer transition-all duration-150 ${
+                activeTab === 'system' ? LIQUID_SEGMENTED_TAB_ACTIVE : LIQUID_SEGMENTED_TAB_IDLE
               }`}
             >
               <Key className="w-3.5 h-3.5" strokeWidth={1.75} />
@@ -265,8 +271,10 @@ export function SettingsModal({
                 setMessage(null);
                 setActiveTab('profile');
               }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                activeTab === 'profile' ? 'bg-cyan-500/30 text-white' : 'text-white/65 hover:text-white'
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer transition-all duration-150 ${
+                activeTab === 'profile'
+                  ? 'bg-cyan-400/22 text-cyan-50 border border-cyan-200/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.34),0_4px_12px_rgba(6,182,212,0.18)]'
+                  : LIQUID_SEGMENTED_TAB_IDLE
               }`}
             >
               <Sparkles className="w-3.5 h-3.5" strokeWidth={1.75} />
@@ -277,7 +285,7 @@ export function SettingsModal({
           <button
             type="button"
             onClick={onLogout}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-100 text-xs font-medium cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/18 hover:bg-rose-500/28 border border-rose-300/35 text-rose-100 text-xs font-medium cursor-pointer transition-colors"
           >
             <LogOut className="w-3.5 h-3.5" strokeWidth={1.75} />
             <span>Chiqish</span>
@@ -352,8 +360,11 @@ export function SettingsModal({
                       .then((ok) => {
                         setMessage(
                           ok
-                            ? 'Ulangan PC muvaffaqiyatli ajratildi. Qayta ulash uchun JarvisPcAgent-Setup.bat faylini qayta ishga tushiring.'
-                            : 'PC ni ajratishda xatolik yuz berdi.',
+                            ? {
+                                kind: 'ok',
+                                text: 'Ulangan PC muvaffaqiyatli ajratildi. Qayta ulash uchun JarvisPcAgent-Setup.bat faylini qayta ishga tushiring.',
+                              }
+                            : { kind: 'err', text: 'PC ni ajratishda xatolik yuz berdi.' },
                         );
                       })
                       .finally(() => setDisconnecting(false));
@@ -387,12 +398,12 @@ export function SettingsModal({
             {message && (
               <div
                 className={`p-3 rounded-xl border text-xs ${
-                  message.includes('muvaffaqiyatli')
+                  message.kind === 'ok'
                     ? 'bg-emerald-500/20 border-emerald-300/40 text-emerald-100'
                     : 'bg-rose-500/20 border-rose-300/40 text-rose-100'
                 }`}
               >
-                {message}
+                {message.text}
               </div>
             )}
 
@@ -453,7 +464,7 @@ export function SettingsModal({
               <button
                 type="submit"
                 disabled={saving}
-                className={`${LIQUID_PILL_BTN} bg-cyan-500/30 border-cyan-300/60 hover:bg-cyan-500/40`}
+                className={LIQUID_PILL_BTN_PRIMARY}
               >
                 <Save className="w-3.5 h-3.5 relative z-10" strokeWidth={1.75} />
                 <span className="relative z-10">{saving ? 'Saqlanmoqda...' : 'Saqlash va faollashtirish'}</span>
@@ -465,12 +476,12 @@ export function SettingsModal({
             {message && (
               <div
                 className={`p-3 rounded-xl border text-xs ${
-                  message.includes('muvaffaqiyatli')
+                  message.kind === 'ok'
                     ? 'bg-emerald-500/20 border-emerald-300/40 text-emerald-100'
                     : 'bg-rose-500/20 border-rose-300/40 text-rose-100'
                 }`}
               >
-                {message}
+                {message.text}
               </div>
             )}
 
@@ -515,7 +526,7 @@ export function SettingsModal({
                   <select
                     value={preferredTarget}
                     onChange={(e) => setPreferredTarget(e.target.value as 'linux' | 'real-win10')}
-                    className={`${LIQUID_INPUT} w-full text-xs bg-[#0B1220]`}
+                    className={LIQUID_SELECT}
                   >
                     <option value="linux">Bosh ekran (Kutish)</option>
                     <option value="real-win10">Real PC / Telefon ekrani</option>
@@ -527,7 +538,7 @@ export function SettingsModal({
                   <select
                     value={responseTone}
                     onChange={(e) => setResponseTone(e.target.value as JarvisResponseTone)}
-                    className={`${LIQUID_INPUT} w-full text-xs bg-[#0B1220]`}
+                    className={LIQUID_SELECT}
                   >
                     <option value="jarvis">Klassik J.A.R.V.I.S.</option>
                     <option value="concise">Qisqa va lo‘nda</option>
@@ -540,7 +551,7 @@ export function SettingsModal({
                   <select
                     value={language}
                     onChange={(e) => setLanguage(e.target.value as PreferredLanguage)}
-                    className={`${LIQUID_INPUT} w-full text-xs bg-[#0B1220]`}
+                    className={LIQUID_SELECT}
                   >
                     <option value="uz">O‘zbek tili</option>
                     <option value="en">Ingliz tili</option>
@@ -607,7 +618,7 @@ export function SettingsModal({
                 <button
                   type="submit"
                   disabled={saving}
-                  className={`${LIQUID_PILL_BTN} bg-cyan-500/30 border-cyan-300/60 hover:bg-cyan-500/40`}
+                  className={LIQUID_PILL_BTN_PRIMARY}
                 >
                   <Check className="w-3.5 h-3.5 relative z-10" strokeWidth={1.75} />
                   <span className="relative z-10">
@@ -635,7 +646,7 @@ export function SettingsModal({
                 <select
                   value={noteCategory}
                   onChange={(e) => setNoteCategory(e.target.value as 'task' | 'command' | 'note')}
-                  className={`${LIQUID_INPUT} text-xs bg-[#0B1220]`}
+                  className={LIQUID_SELECT}
                 >
                   <option value="task">Task shabloni</option>
                   <option value="command">Buyruq</option>
@@ -654,7 +665,7 @@ export function SettingsModal({
                   type="button"
                   onClick={() => void handleAddNote()}
                   disabled={savingNote || !noteTitle.trim() || !noteContent.trim()}
-                  className={`${LIQUID_PILL_BTN} bg-white/15 hover:bg-white/25 disabled:opacity-45`}
+                  className={`${LIQUID_PILL_BTN} disabled:opacity-45`}
                 >
                   <Plus className="w-3.5 h-3.5 relative z-10" strokeWidth={1.75} />
                   <span className="relative z-10">Qo‘shish</span>
@@ -666,7 +677,7 @@ export function SettingsModal({
                   {userNotes.map((item) => (
                     <div
                       key={item.id}
-                      className="p-2.5 rounded-xl bg-black/30 border border-white/15 flex items-start justify-between gap-2"
+                      className={`p-3 ${LIQUID_CARD_SUBTLE} flex items-start justify-between gap-2`}
                     >
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="font-medium text-white truncate">{item.title}</div>

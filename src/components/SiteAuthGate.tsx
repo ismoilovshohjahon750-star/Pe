@@ -11,7 +11,7 @@ import {
   LIQUID_CARD,
   LIQUID_INPUT,
   LIQUID_MODAL_SHELL,
-  LIQUID_PILL_BTN,
+  LIQUID_PILL_BTN_PRIMARY,
 } from './liquidGlass.ts';
 
 export interface AuthSuccessPayload {
@@ -104,15 +104,25 @@ export function SiteAuthGate({ onAuthenticated }: SiteAuthGateProps) {
   };
 
   return (
-    <div className="min-h-screen min-h-[100dvh] w-full bg-[#03060C] text-slate-100 flex items-center justify-center p-4 relative overflow-hidden">
+    <div className="min-h-screen min-h-[100dvh] w-full glass-canvas glass-canvas-cyan text-slate-100 flex items-center justify-center p-4 relative overflow-hidden">
+      <div className="glass-grid-overlay fixed inset-0" aria-hidden="true" />
       <div
-        className="pointer-events-none absolute -top-32 left-1/2 -translate-x-1/2 w-[520px] h-[520px] rounded-full bg-cyan-500/10 blur-3xl"
+        className="pointer-events-none absolute -top-28 left-[18%] w-[460px] h-[460px] rounded-full bg-cyan-400/[0.13] blur-[110px]"
         aria-hidden="true"
       />
+      <div
+        className="pointer-events-none absolute -bottom-32 right-[16%] w-[440px] h-[440px] rounded-full bg-indigo-500/[0.14] blur-[120px]"
+        aria-hidden="true"
+      />
+      <div
+        className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[560px] h-[340px] rounded-full bg-sky-400/[0.07] blur-[100px]"
+        aria-hidden="true"
+      />
+
       <div className={`${LIQUID_MODAL_SHELL} max-w-md w-full p-6 sm:p-7 space-y-5 relative z-10`}>
         <div className="flex items-center gap-3.5">
-          <div className="w-11 h-11 rounded-2xl bg-cyan-500/15 border border-cyan-300/35 flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-5 h-5 text-cyan-200" strokeWidth={1.75} />
+          <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-cyan-300/25 to-sky-500/15 backdrop-blur-xl border border-cyan-200/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.38),0_8px_22px_rgba(6,182,212,0.18)] flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-5 h-5 text-cyan-100" strokeWidth={1.75} />
           </div>
           <div>
             <h1 className="text-lg font-semibold text-white tracking-tight">
@@ -127,7 +137,7 @@ export function SiteAuthGate({ onAuthenticated }: SiteAuthGateProps) {
         {error && (
           <div
             role="alert"
-            className="p-3 rounded-xl bg-rose-500/20 border border-rose-400/45 text-rose-100 text-xs flex items-start gap-2.5 leading-relaxed"
+            className="p-3 rounded-2xl bg-rose-500/18 backdrop-blur-md border border-rose-300/35 text-rose-100 text-xs flex items-start gap-2.5 leading-relaxed shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]"
           >
             <AlertTriangle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" strokeWidth={1.75} />
             <span>{error}</span>
@@ -194,30 +204,30 @@ export function SiteAuthGate({ onAuthenticated }: SiteAuthGateProps) {
           <button
             type="submit"
             disabled={submitting || googleBusy}
-            className={`${LIQUID_PILL_BTN} w-full justify-center py-2.5 bg-cyan-500/30 border-cyan-300/60 hover:bg-cyan-500/40 text-xs font-medium disabled:opacity-50`}
+            className={`${LIQUID_PILL_BTN_PRIMARY} w-full py-2.5`}
           >
             <LogIn className="w-4 h-4 relative z-10" strokeWidth={1.75} />
             <span className="relative z-10">{submitting ? 'Tekshirilmoqda...' : 'Kirish'}</span>
           </button>
         </form>
 
-        <div className="flex items-center gap-3 text-[11px] text-white/45">
-          <div className="h-px flex-1 bg-white/15" />
+        <div className="flex items-center gap-3 text-[11px] text-white/48">
+          <div className="h-px flex-1 bg-white/[0.12]" />
           <span>yoki Firebase orqali</span>
-          <div className="h-px flex-1 bg-white/15" />
+          <div className="h-px flex-1 bg-white/[0.12]" />
         </div>
 
         <button
           type="button"
           onClick={() => void handleGoogleSignIn()}
           disabled={submitting || googleBusy}
-          className={`${LIQUID_CARD} w-full py-2.5 px-4 flex items-center justify-center gap-2.5 text-xs font-medium text-white hover:bg-white/[0.12] transition-colors cursor-pointer disabled:opacity-50`}
+          className={`${LIQUID_CARD} w-full py-2.5 px-4 flex items-center justify-center gap-2.5 text-xs font-medium text-white/95 hover:bg-white/[0.13] hover:border-white/[0.24] transition-all duration-150 cursor-pointer disabled:opacity-50`}
         >
-          <span className="w-2 h-2 rounded-full bg-emerald-400" aria-hidden="true" />
+          <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-white/15 border border-white/25 text-[10px] font-bold text-white" aria-hidden="true">G</span>
           <span>{googleBusy ? 'Google tekshirilmoqda...' : 'Google bilan kirish (Firebase)'}</span>
         </button>
 
-        <p className="text-[11px] text-white/45 text-center leading-relaxed">
+        <p className="text-[11px] text-white/48 text-center leading-relaxed">
           Ruxsat etilmagan email bilan kirishga urinilganda tizim avtomatik rad etadi.
         </p>
       </div>

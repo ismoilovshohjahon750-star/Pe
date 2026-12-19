@@ -87,7 +87,9 @@ function writeUserData(email: string, data: StoredUserData): void {
   if (!fs.existsSync(PROFILES_BASE_DIR)) {
     fs.mkdirSync(PROFILES_BASE_DIR, { recursive: true });
   }
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 6)}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmpPath, filePath);
 }
 
 export function getUserPersonalization(email: string): StoredUserData {

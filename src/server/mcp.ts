@@ -1516,6 +1516,16 @@ export async function handleStreamableMcpPost(req: Request, res: Response): Prom
   res.status(200).json(response);
 }
 
+function safeMcpSseWrite(res: Response, chunk: string): boolean {
+  if (res.writableEnded || res.destroyed) return false;
+  try {
+    res.write(chunk);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function handleStreamableMcpGet(req: Request, res: Response): void {
   if (!verifyMcpAuth(req)) {
     res.status(401).end('Unauthorized');
@@ -1526,9 +1536,12 @@ export function handleStreamableMcpGet(req: Request, res: Response): void {
     'Cache-Control': 'no-cache, no-transform',
     Connection: 'keep-alive',
   });
-  res.write(': connected\n\n');
+  res.on('error', () => {});
+  safeMcpSseWrite(res, ': connected\n\n');
   const keepalive = setInterval(() => {
-    res.write(': keepalive\n\n');
+    if (!safeMcpSseWrite(res, ': keepalive\n\n')) {
+      clearInterval(keepalive);
+    }
   }, 15000);
   req.on('close', () => {
     clearInterval(keepalive);
@@ -1546,12 +1559,17 @@ export function handleLegacySseGet(req: Request, res: Response): void {
     'Cache-Control': 'no-cache, no-transform',
     Connection: 'keep-alive',
   });
+  res.on('error', () => {});
   sseClients.set(sessionId, res);
   desktopStore.setMcpSessionCount(sseClients.size);
-  res.write(`event: endpoint\ndata: /messages?sessionId=${sessionId}\n\n`);
+  safeMcpSseWrite(res, `event: endpoint\ndata: /messages?sessionId=${sessionId}\n\n`);
 
   const keepalive = setInterval(() => {
-    res.write(': keepalive\n\n');
+    if (!safeMcpSseWrite(res, ': keepalive\n\n')) {
+      clearInterval(keepalive);
+      sseClients.delete(sessionId);
+      desktopStore.setMcpSessionCount(sseClients.size);
+    }
   }, 15000);
 
   req.on('close', () => {
@@ -1571,7 +1589,11 @@ export async function handleLegacySsePost(req: Request, res: Response): Promise<
   const body = req.body as JsonRpcRequest;
   const response = await handleJsonRpcMessage(body);
   if (sseRes && response !== null) {
-    sseRes.write(`event: message\ndata: ${JSON.stringify(response)}\n\n`);
+    const ok = safeMcpSseWrite(sseRes, `event: message\ndata: ${JSON.stringify(response)}\n\n`);
+    if (!ok) {
+      sseClients.delete(sessionId);
+      desktopStore.setMcpSessionCount(sseClients.size);
+    }
   }
   res.status(202).json(response ?? { ok: true });
 }

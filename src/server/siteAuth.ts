@@ -12,8 +12,17 @@ const DEFAULT_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT_MAX_ATTEMPTS = 8;
 
-const activeSessionIds = new Set<string>();
+const activeSessions = new Map<string, number>();
 const failedAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function pruneExpiredAuthState(now = Date.now()): void {
+  for (const [jti, exp] of activeSessions.entries()) {
+    if (now > exp) activeSessions.delete(jti);
+  }
+  for (const [key, entry] of failedAttempts.entries()) {
+    if (now >= entry.resetAt) failedAttempts.delete(key);
+  }
+}
 
 interface OperatorRecord {
   email: string;
@@ -259,7 +268,8 @@ export function issueSiteSessionToken(
   };
   const encodedPayload = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = signPayload(encodedPayload);
-  activeSessionIds.add(jti);
+  pruneExpiredAuthState(now);
+  activeSessions.set(jti, expiresAt);
   return {
     token: `${encodedPayload}.${sig}`,
     expiresAt,
@@ -298,7 +308,7 @@ function parseVerifiedToken(token?: string | null): SiteSessionPayload | null {
     ) {
       return null;
     }
-    if (!activeSessionIds.has(parsed.jti)) {
+    if (!activeSessions.has(parsed.jti)) {
       return null;
     }
     if (parsed.email && !isAllowedOperatorEmail(parsed.email)) {
@@ -342,7 +352,7 @@ export function getVerifiedSessionUser(token?: string | null): AuthenticatedOper
 export function revokeSiteSessionToken(token?: string | null): boolean {
   const parsed = parseVerifiedToken(token);
   if (!parsed) return false;
-  return activeSessionIds.delete(parsed.jti);
+  return activeSessions.delete(parsed.jti);
 }
 
 export function extractBearerToken(authHeader?: string | null): string | null {
@@ -361,6 +371,7 @@ export function checkUnlockRateLimit(
   const key = clientKey || 'unknown';
   const entry = failedAttempts.get(key);
   if (!entry || now >= entry.resetAt) {
+    if (entry) failedAttempts.delete(key);
     return { allowed: true, retryAfterSec: 0 };
   }
   if (entry.count >= RATE_LIMIT_MAX_ATTEMPTS) {
@@ -371,6 +382,9 @@ export function checkUnlockRateLimit(
 }
 
 export function recordUnlockFailure(clientKey: string, now = Date.now()): void {
+  if (failedAttempts.size > 200) {
+    pruneExpiredAuthState(now);
+  }
   const key = clientKey || 'unknown';
   const existing = failedAttempts.get(key);
   if (!existing || now >= existing.resetAt) {

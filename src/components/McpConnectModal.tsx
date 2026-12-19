@@ -4,6 +4,7 @@ import { copyTextCrossBrowser } from '../utils/clipboard.ts';
 import { authFetch } from '../utils/siteAuthClient.ts';
 import {
   LIQUID_CARD,
+  LIQUID_CARD_SUBTLE,
   LIQUID_ICON_BTN,
   LIQUID_INPUT,
   LIQUID_MODAL_BACKDROP,
@@ -260,7 +261,7 @@ export function McpConnectModal({ open, onClose }: McpConnectModalProps) {
                 </span>
               </button>
             </div>
-            <pre className="p-3.5 rounded-2xl bg-black/35 border border-white/15 shadow-[inset_0_4px_14px_rgba(0,0,0,0.45)] text-white/90 font-mono-tabular overflow-x-auto">
+            <pre className={`p-3.5 rounded-2xl ${LIQUID_CARD_SUBTLE} bg-black/28 text-white/90 font-mono-tabular overflow-x-auto`}>
               {claudeDesktopConfig}
             </pre>
           </div>
@@ -293,7 +294,7 @@ export function McpConnectModal({ open, onClose }: McpConnectModalProps) {
                   alt="MCP server PNG screenshot output"
                   className="rounded-xl border border-white/20 w-full h-auto"
                 />
-                <pre className="p-2.5 rounded-xl bg-black/35 border border-white/15 text-[11px] font-mono-tabular text-white/80 max-h-44 overflow-auto">
+                <pre className={`p-2.5 ${LIQUID_CARD_SUBTLE} bg-black/28 text-[11px] font-mono-tabular text-white/80 max-h-44 overflow-auto`}>
                   {testOutput}
                 </pre>
               </div>
@@ -307,7 +308,7 @@ export function McpConnectModal({ open, onClose }: McpConnectModalProps) {
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {tools.map((tool) => (
-                <div key={tool.name} className={`${LIQUID_CARD} p-3`}>
+                <div key={tool.name} className={`${LIQUID_CARD_SUBTLE} p-3`}>
                   <div className="font-mono-tabular font-semibold text-white">{tool.name}</div>
                   <div className="text-[11px] text-white/65 mt-0.5 leading-snug">
                     {tool.description}

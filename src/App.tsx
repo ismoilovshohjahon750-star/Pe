@@ -1,7 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { Cpu, LogOut, Menu, Plug, Settings, Smartphone, User, X } from 'lucide-react';
-import { LIQUID_PILL_BTN } from './components/liquidGlass.ts';
+import {
+  LIQUID_CARD,
+  LIQUID_HEADER,
+  LIQUID_MENU_POPOVER,
+  LIQUID_PILL_BTN,
+  LIQUID_PILL_BTN_PRIMARY,
+  LIQUID_SIDEBAR,
+} from './components/liquidGlass.ts';
 import { SiteAuthGate, type AuthSuccessPayload } from './components/SiteAuthGate.tsx';
 import type {
   AuthenticatedOperator,
@@ -94,6 +101,8 @@ export default function App() {
   const lastWsFrameAtRef = useRef<number>(0);
   const executionTargetRef = useRef<ExecutionTarget>('linux');
   executionTargetRef.current = executionTarget;
+  const realAgentConnectedRef = useRef<boolean>(false);
+  realAgentConnectedRef.current = Boolean(realAgentStatus.connected);
   const realAudioHandlerRef = useRef<
     ((packet: { data: string; sampleRate: number; channels?: number }) => void) | null
   >(null);
@@ -240,17 +249,22 @@ export default function App() {
           return;
         }
         setFirebaseSyncActive(true);
+        const settingsChanged = JSON.stringify(synced) !== JSON.stringify(fallback);
         setUserSettings(synced);
-        setExecutionTarget(synced.preferredTarget);
+        if (!realAgentConnectedRef.current) {
+          setExecutionTarget(synced.preferredTarget);
+        }
         if (synced.autoOpenJarvis) {
           setJarvisMounted(true);
           setJarvisOpen(true);
         }
-        void authFetch('/api/user/profile', {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(synced),
-        }).catch(() => {});
+        if (settingsChanged) {
+          void authFetch('/api/user/profile', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(synced),
+          }).catch(() => {});
+        }
       })
       .catch((err) => {
         if (isFirestoreQuotaError(err)) {
@@ -539,15 +553,17 @@ export default function App() {
     category: 'task' | 'command' | 'note';
     pinned: boolean;
   }) => {
+    let syncedNoteId: string | undefined;
     if (operator?.firebaseUid && auth.currentUser?.uid === operator.firebaseUid && !isFirestoreSyncDegraded()) {
-      await saveUserNoteToFirestore(operator.firebaseUid, note).catch((err) => {
+      syncedNoteId = await saveUserNoteToFirestore(operator.firebaseUid, note).catch((err) => {
         if (!isFirestoreQuotaError(err)) throw err;
+        return undefined;
       });
     }
     const res = await authFetch('/api/user/notes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(note),
+      body: JSON.stringify(syncedNoteId ? { ...note, id: syncedNoteId } : note),
     });
     const data = (await res.json().catch(() => ({}))) as {
       notes?: WorkspaceNoteItem[];
@@ -580,8 +596,12 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen min-h-[100dvh] w-full bg-[#03060C] text-slate-100 flex items-center justify-center p-4">
-        <div className="text-xs text-white/60 tracking-wide">Tizim tekshirilmoqda...</div>
+      <div className="min-h-screen min-h-[100dvh] w-full glass-canvas glass-canvas-cyan text-slate-100 flex items-center justify-center p-4 relative overflow-hidden">
+        <div className="glass-grid-overlay fixed inset-0" aria-hidden="true" />
+        <div className={`${LIQUID_CARD} relative z-10 px-6 py-4 flex items-center gap-3`}>
+          <span className="w-2.5 h-2.5 rounded-full bg-cyan-300/80 animate-pulse" aria-hidden="true" />
+          <span className="text-xs font-medium text-white/80 tracking-wide">Tizim tekshirilmoqda...</span>
+        </div>
       </div>
     );
   }
@@ -592,17 +612,50 @@ export default function App() {
 
   const effectiveSettings = userSettings || buildFallbackPersonalization(operator);
   const showingRealPc = executionTarget === 'real-win10';
+  const canvasAccentClass =
+    effectiveSettings.themeAccent === 'emerald'
+      ? 'glass-canvas-emerald'
+      : effectiveSettings.themeAccent === 'violet'
+        ? 'glass-canvas-violet'
+        : 'glass-canvas-cyan';
+  const orbPrimaryClass =
+    effectiveSettings.themeAccent === 'emerald'
+      ? 'bg-emerald-400/[0.11]'
+      : effectiveSettings.themeAccent === 'violet'
+        ? 'bg-violet-400/[0.13]'
+        : 'bg-cyan-400/[0.11]';
+  const orbSecondaryClass =
+    effectiveSettings.themeAccent === 'emerald'
+      ? 'bg-teal-400/[0.09]'
+      : effectiveSettings.themeAccent === 'violet'
+        ? 'bg-fuchsia-400/[0.08]'
+        : 'bg-indigo-500/[0.12]';
   const accentBorderClass =
     effectiveSettings.themeAccent === 'emerald'
-      ? 'border-emerald-300/35'
+      ? 'border-emerald-300/45'
       : effectiveSettings.themeAccent === 'violet'
-        ? 'border-violet-300/35'
-        : 'border-cyan-300/35';
+        ? 'border-violet-300/45'
+        : 'border-cyan-300/45';
 
   return (
-    <div className="h-screen h-[100dvh] w-screen w-full flex flex-col bg-[#03060C] text-slate-100 overflow-hidden">
+    <div className={`h-screen h-[100dvh] w-full flex flex-col glass-canvas ${canvasAccentClass} text-slate-100 overflow-hidden relative`}>
+      {/* Non-interactive atmospheric depth layer behind frosted chrome */}
+      <div className="glass-grid-overlay fixed inset-0 z-0" aria-hidden="true" />
+      <div
+        className={`pointer-events-none fixed -top-24 -left-24 w-[420px] h-[420px] rounded-full ${orbPrimaryClass} blur-[110px] z-0`}
+        aria-hidden="true"
+      />
+      <div
+        className={`pointer-events-none fixed bottom-[-120px] right-[-80px] w-[460px] h-[460px] rounded-full ${orbSecondaryClass} blur-[120px] z-0`}
+        aria-hidden="true"
+      />
+      <div
+        className="pointer-events-none fixed top-[35%] left-[42%] w-[360px] h-[280px] rounded-full bg-sky-400/[0.06] blur-[100px] z-0"
+        aria-hidden="true"
+      />
+
       <header
-        className="h-12 w-full bg-[#070B14]/95 supports-[backdrop-filter]:bg-[#070B14]/90 supports-[backdrop-filter]:backdrop-blur-md border-b border-white/10 px-3 sm:px-4 flex items-center justify-between shrink-0 relative z-50"
+        className={`h-13 w-full ${LIQUID_HEADER} px-3 sm:px-4 flex items-center justify-between shrink-0 relative z-50`}
       >
         <div ref={menuRef} className="flex items-center gap-2.5 relative">
           <button
@@ -632,24 +685,26 @@ export default function App() {
             <div
               role="menu"
               aria-label="Asosiy menyu"
-              className="absolute left-0 top-full mt-2 w-60 bg-[#0A0F1D]/98 border border-white/15 rounded-xl shadow-[0_16px_44px_rgba(0,0,0,0.75)] p-2 z-50 backdrop-blur-xl space-y-1"
+              className={`absolute left-0 top-full mt-2.5 w-64 ${LIQUID_MENU_POPOVER} p-2 z-50 space-y-1`}
             >
-              <div className="px-3 py-2 border-b border-white/10 flex items-center gap-2">
-                <User className="w-4 h-4 text-cyan-300 shrink-0" strokeWidth={1.75} />
-                <span className="text-xs font-medium text-white truncate">{effectiveSettings.fullName}</span>
+              <div className="px-3 py-2.5 mb-0.5 border-b border-white/[0.1] flex items-center gap-2.5">
+                <div className="w-7 h-7 rounded-full bg-cyan-400/15 border border-cyan-200/30 flex items-center justify-center shrink-0">
+                  <User className="w-3.5 h-3.5 text-cyan-200" strokeWidth={1.75} />
+                </div>
+                <span className="text-xs font-semibold text-white truncate">{effectiveSettings.fullName}</span>
               </div>
 
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => { setMenuOpen(false); setPcModalOpen(true); }}
-                className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg hover:bg-white/[0.08] text-xs text-white/90 transition-colors text-left cursor-pointer"
+                className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl hover:bg-white/[0.1] text-xs text-white/92 transition-colors text-left cursor-pointer"
               >
                 <span className="inline-flex items-center gap-2.5 min-w-0">
                   {realAgentStatus.connected ? (
                     <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" aria-hidden="true" />
                   ) : (
-                    <Smartphone className="w-4 h-4 text-white/80 shrink-0" strokeWidth={1.75} />
+                    <Smartphone className="w-4 h-4 text-white/75 shrink-0" strokeWidth={1.75} />
                   )}
                   <span className="truncate">
                     {realAgentStatus.connected
@@ -668,9 +723,9 @@ export default function App() {
                 type="button"
                 role="menuitem"
                 onClick={() => { setMenuOpen(false); setMcpModalOpen(true); }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-white/[0.08] text-xs text-white/90 transition-colors text-left cursor-pointer"
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/[0.1] text-xs text-white/92 transition-colors text-left cursor-pointer"
               >
-                <Plug className="w-4 h-4 text-white/80 shrink-0" strokeWidth={1.75} />
+                <Plug className="w-4 h-4 text-white/75 shrink-0" strokeWidth={1.75} />
                 <span>MCP Ulash</span>
               </button>
 
@@ -678,20 +733,20 @@ export default function App() {
                 type="button"
                 role="menuitem"
                 onClick={() => { setMenuOpen(false); setSettingsModalOpen(true); }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-white/[0.08] text-xs text-white/90 transition-colors text-left cursor-pointer"
+                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/[0.1] text-xs text-white/92 transition-colors text-left cursor-pointer"
               >
-                <Settings className="w-4 h-4 text-white/80 shrink-0" strokeWidth={1.75} />
+                <Settings className="w-4 h-4 text-white/75 shrink-0" strokeWidth={1.75} />
                 <span>Sozlamalar</span>
               </button>
 
-              <div className="pt-1 border-t border-white/10">
+              <div className="pt-1 mt-1 border-t border-white/[0.1]">
                 <button
                   type="button"
                   role="menuitem"
                   onClick={() => { setMenuOpen(false); handleLogout(); }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-red-500/20 text-xs text-red-300 transition-colors text-left cursor-pointer"
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-rose-500/20 text-xs text-rose-200 transition-colors text-left cursor-pointer"
                 >
-                  <LogOut className="w-4 h-4 text-red-300 shrink-0" strokeWidth={1.75} />
+                  <LogOut className="w-4 h-4 text-rose-300 shrink-0" strokeWidth={1.75} />
                   <span>Chiqish</span>
                 </button>
               </div>
@@ -715,12 +770,12 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 min-h-0 flex flex-row overflow-hidden relative">
+      <main className="flex-1 min-h-0 flex flex-row overflow-hidden relative z-10">
         {jarvisOpen && (
           <div
             aria-hidden="true"
             onClick={() => setJarvisOpen(false)}
-            className="md:hidden fixed inset-0 top-12 bg-black/60 backdrop-blur-[2px] z-30"
+            className="md:hidden fixed inset-0 top-13 bg-black/55 backdrop-blur-md z-30"
           />
         )}
 
@@ -728,13 +783,13 @@ export default function App() {
           <aside
             className={
               jarvisOpen
-                ? 'fixed md:static inset-y-0 top-12 md:top-0 left-0 w-[min(92vw,410px)] md:w-[390px] lg:w-[430px] shrink-0 border-r border-white/10 bg-[#080C15] flex flex-col overflow-hidden z-40 shadow-[12px_0_40px_rgba(0,0,0,0.65)] md:shadow-none'
+                ? `fixed md:static inset-y-0 top-13 md:top-0 left-0 w-[min(92vw,410px)] md:w-[390px] lg:w-[430px] shrink-0 ${LIQUID_SIDEBAR} flex flex-col overflow-hidden z-40`
                 : 'hidden'
             }
           >
             <Suspense
               fallback={
-                <div className="flex-1 flex items-center justify-center text-xs text-white/55">
+                <div className="flex-1 flex items-center justify-center text-xs text-white/60">
                   J.A.R.V.I.S. yuklanmoqda...
                 </div>
               }
@@ -750,7 +805,7 @@ export default function App() {
           </aside>
         )}
 
-        <div className="flex-1 min-w-0 flex flex-col overflow-hidden bg-[#03060C]">
+        <div className="flex-1 min-w-0 flex flex-col overflow-hidden bg-transparent">
           {showingRealPc ? (
             <Suspense
               fallback={
@@ -799,23 +854,26 @@ export default function App() {
               />
             </Suspense>
           ) : (
-            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center bg-[#060911]">
-              <div className="max-w-md space-y-4">
-                <div className="w-12 h-12 rounded-2xl bg-cyan-500/20 border border-cyan-300/35 flex items-center justify-center mx-auto text-cyan-300 shadow-[0_0_24px_rgba(34,211,238,0.22)]">
-                  <Smartphone className="w-6 h-6" strokeWidth={1.75} />
+            <div className="flex-1 flex flex-col items-center justify-center p-6 text-center relative">
+              <div className={`${LIQUID_CARD} max-w-md w-full p-7 sm:p-8 space-y-5 relative rounded-3xl border-white/[0.17] shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_24px_64px_rgba(0,0,0,0.42)]`}>
+                <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-cyan-300/24 to-sky-500/14 backdrop-blur-xl border border-cyan-200/35 flex items-center justify-center mx-auto text-cyan-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.42),0_10px_28px_rgba(6,182,212,0.22)]">
+                  <Smartphone className="w-7 h-7" strokeWidth={1.65} />
                 </div>
-                <h2 className="text-base font-semibold text-white">Real Kompyuter / Telefon Ekrani</h2>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Kompyuteringiz yoki Android telefoningiz ekranini jonli ko‘rish va boshqarish uchun <span className="text-cyan-300 font-medium">Menyu → Telefon / PC</span> orqali agentni ulang.
-                </p>
+                <div className="space-y-2">
+                  <h2 className="text-lg font-semibold text-white tracking-tight">Real Kompyuter / Telefon Ekrani</h2>
+                  <p className="text-xs text-white/65 leading-relaxed">
+                    Kompyuteringiz yoki Android telefoningiz ekranini jonli ko‘rish va boshqarish uchun{' '}
+                    <span className="text-cyan-200 font-medium">Menyu → Telefon / PC</span> orqali agentni ulang.
+                  </p>
+                </div>
                 <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
                   <button
                     type="button"
                     onClick={() => setPcModalOpen(true)}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full text-xs font-medium bg-cyan-500/25 hover:bg-cyan-500/35 border border-cyan-300/50 text-cyan-50 transition-colors cursor-pointer shadow-[0_0_16px_rgba(34,211,238,0.22)]"
+                    className={`${LIQUID_PILL_BTN_PRIMARY} py-2.5`}
                   >
-                    <Smartphone className="w-3.5 h-3.5" strokeWidth={1.75} />
-                    <span>Telefon / PC Ulash</span>
+                    <Smartphone className="w-3.5 h-3.5 relative z-10" strokeWidth={1.75} />
+                    <span className="relative z-10">Telefon / PC Ulash</span>
                   </button>
                   {!jarvisOpen && (
                     <button
@@ -824,10 +882,10 @@ export default function App() {
                         setJarvisMounted(true);
                         setJarvisOpen(true);
                       }}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full text-xs font-medium bg-white/[0.07] hover:bg-white/[0.14] border border-white/20 text-white/90 transition-colors cursor-pointer"
+                      className={`${LIQUID_PILL_BTN} py-2.5`}
                     >
-                      <Cpu className="w-3.5 h-3.5 text-cyan-300" strokeWidth={1.75} />
-                      <span>J.A.R.V.I.S. ni ochish</span>
+                      <Cpu className="w-3.5 h-3.5 text-cyan-200 relative z-10" strokeWidth={1.75} />
+                      <span className="relative z-10">J.A.R.V.I.S. ni ochish</span>
                     </button>
                   )}
                 </div>

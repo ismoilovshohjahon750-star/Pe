@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { LIQUID_MODAL_SHELL, LIQUID_PILL_BTN_PRIMARY } from './liquidGlass.ts';
 
 interface Props {
   children: ReactNode;
@@ -29,14 +30,15 @@ export class ErrorBoundary extends Component<Props, State> {
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen w-full bg-[#03060C] text-slate-100 flex items-center justify-center p-6">
-          <div className="max-w-md w-full rounded-2xl bg-[#0F172A] border border-white/20 p-5 text-center space-y-3">
+        <div className="min-h-screen w-full glass-canvas glass-canvas-cyan text-slate-100 flex items-center justify-center p-6 relative overflow-hidden">
+          <div className="glass-grid-overlay fixed inset-0" aria-hidden="true" />
+          <div className={`${LIQUID_MODAL_SHELL} max-w-md w-full p-6 text-center space-y-4 z-10`}>
             <h1 className="text-base font-semibold text-white">Sahifa yuklanishida xatolik</h1>
-            <p className="text-xs text-slate-300 break-words">{this.state.message}</p>
+            <p className="text-xs text-white/70 break-words leading-relaxed">{this.state.message}</p>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-4 py-2 rounded-full text-xs font-medium bg-white/15 hover:bg-white/25 border border-white/25 text-white cursor-pointer"
+              className={`${LIQUID_PILL_BTN_PRIMARY} mx-auto`}
             >
               Sahifani qayta yuklash
             </button>

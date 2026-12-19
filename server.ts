@@ -73,6 +73,24 @@ import {
 
 const PORT = Number(process.env.PORT) || 3000;
 
+function safeSseWrite(res: express.Response, chunk: string): boolean {
+  if (res.writableEnded || res.destroyed) return false;
+  try {
+    res.write(chunk);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Server] Unhandled promise rejection:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[Server] Uncaught exception:', err);
+});
+
 function readFirebaseApiKey(): string {
   try {
     const raw = fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8');
@@ -644,11 +662,10 @@ async function startServer() {
         Connection: 'keep-alive',
       });
       res.flushHeaders?.();
-      res.write(': connected\n\n');
+      res.on('error', () => {});
+      safeSseWrite(res, ': connected\n\n');
       const sendSse = (event: string, data: unknown) => {
-        if (!res.writableEnded) {
-          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-        }
+        safeSseWrite(res, `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
       };
 
       try {
@@ -665,7 +682,7 @@ async function startServer() {
         const formatted = formatGeminiError(err);
         sendSse('error', { status: formatted.status, error: formatted.message });
       } finally {
-        if (!res.writableEnded) {
+        if (!res.writableEnded && !res.destroyed) {
           res.end();
         }
       }
@@ -744,14 +761,16 @@ async function startServer() {
         Connection: 'keep-alive',
       });
       res.flushHeaders?.();
-      res.write(': connected\n\n');
+      res.on('error', () => {});
+      safeSseWrite(res, ': connected\n\n');
       const heartbeat = setInterval(() => {
-        if (!res.writableEnded) res.write(': ping\n\n');
-      }, 12000);
-      const sendSse = (event: string, data: unknown) => {
-        if (!res.writableEnded) {
-          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        if (!safeSseWrite(res, ': ping\n\n')) {
+          clearInterval(heartbeat);
         }
+      }, 12000);
+      req.on('close', () => clearInterval(heartbeat));
+      const sendSse = (event: string, data: unknown) => {
+        safeSseWrite(res, `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
       };
 
       try {
@@ -768,7 +787,7 @@ async function startServer() {
         sendSse('error', { status: formatted.status, error: formatted.message });
       } finally {
         clearInterval(heartbeat);
-        if (!res.writableEnded) {
+        if (!res.writableEnded && !res.destroyed) {
           res.end();
         }
       }
@@ -818,14 +837,16 @@ async function startServer() {
         Connection: 'keep-alive',
       });
       res.flushHeaders?.();
-      res.write(': connected\n\n');
+      res.on('error', () => {});
+      safeSseWrite(res, ': connected\n\n');
       const heartbeat = setInterval(() => {
-        if (!res.writableEnded) res.write(': ping\n\n');
-      }, 12000);
-      const sendSse = (event: string, data: unknown) => {
-        if (!res.writableEnded) {
-          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        if (!safeSseWrite(res, ': ping\n\n')) {
+          clearInterval(heartbeat);
         }
+      }, 12000);
+      req.on('close', () => clearInterval(heartbeat));
+      const sendSse = (event: string, data: unknown) => {
+        safeSseWrite(res, `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
       };
 
       try {
@@ -838,7 +859,7 @@ async function startServer() {
         sendSse('error', { status: formatted.status, error: formatted.message });
       } finally {
         clearInterval(heartbeat);
-        if (!res.writableEnded) {
+        if (!res.writableEnded && !res.destroyed) {
           res.end();
         }
       }
@@ -900,11 +921,10 @@ async function startServer() {
         Connection: 'keep-alive',
       });
       res.flushHeaders?.();
-      res.write(': connected\n\n');
+      res.on('error', () => {});
+      safeSseWrite(res, ': connected\n\n');
       const sendSse = (event: string, data: unknown) => {
-        if (!res.writableEnded) {
-          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-        }
+        safeSseWrite(res, `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
       };
 
       try {
@@ -919,7 +939,7 @@ async function startServer() {
         const formatted = formatGeminiError(err);
         sendSse('error', { status: formatted.status, error: formatted.message });
       } finally {
-        if (!res.writableEnded) res.end();
+        if (!res.writableEnded && !res.destroyed) res.end();
       }
       return;
     }
@@ -1204,6 +1224,9 @@ async function startServer() {
         },
       }),
     );
+    app.all('/api/*', (_req, res) => {
+      res.status(404).json({ error: 'API endpoint topilmadi.' });
+    });
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
@@ -1215,13 +1238,40 @@ async function startServer() {
   const wss = new WebSocketServer({ noServer: true });
   const wssAgent = new WebSocketServer({ noServer: true });
 
+  wss.on('error', (err) => {
+    console.error('[WSS] Server error:', err.message);
+  });
+  wssAgent.on('error', (err) => {
+    console.error('[WSS Agent] Server error:', err.message);
+  });
+
   server.on('upgrade', (request, socket, head) => {
-    const urlPath = (request.url || '/').split('?')[0];
+    socket.on('error', () => {
+      // Ignore client abort / ECONNRESET during HTTP upgrade handshake
+    });
+
+    let parsed: URL;
+    try {
+      parsed = new URL(request.url || '/', 'http://localhost');
+    } catch {
+      try {
+        socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      } catch {
+        // ignore
+      }
+      socket.destroy();
+      return;
+    }
+
+    const urlPath = parsed.pathname;
     if (urlPath === '/ws') {
-      const parsed = new URL(request.url || '/', 'http://localhost');
       const token = parsed.searchParams.get('token');
       if (!verifySiteSessionToken(token)) {
-        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        try {
+          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        } catch {
+          // ignore
+        }
         socket.destroy();
         return;
       }
@@ -1230,16 +1280,23 @@ async function startServer() {
       });
     } else if (urlPath === '/agent-ws') {
       if (realWin10Bridge.isManuallyDisconnected()) {
-        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        try {
+          socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        } catch {
+          // ignore
+        }
         socket.destroy();
         return;
       }
       const state = desktopStore.getState();
       if (state.authEnabled) {
-        const parsed = new URL(request.url || '/', 'http://localhost');
         const token = parsed.searchParams.get('token');
         if (token !== desktopStore.getAuthToken()) {
-          socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          try {
+            socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+          } catch {
+            // ignore
+          }
           socket.destroy();
           return;
         }
@@ -1252,8 +1309,20 @@ async function startServer() {
     }
   });
 
+  const safeWsSend = (client: WebSocket, payload: string) => {
+    if (client.readyState !== WebSocket.OPEN) return;
+    try {
+      client.send(payload);
+    } catch {
+      // ignore closed/broken socket during broadcast
+    }
+  };
+
   const agentWsAlive = new WeakMap<WebSocket, boolean>();
   wssAgent.on('connection', (ws) => {
+    ws.on('error', () => {
+      // Prevent unhandled WebSocket errors from crashing the server
+    });
     agentWsAlive.set(ws, true);
     ws.on('pong', () => agentWsAlive.set(ws, true));
     desktopStore.logActivity(
@@ -1270,9 +1339,7 @@ async function startServer() {
   const broadcastAll = (payloadObj: Record<string, unknown>) => {
     const payload = JSON.stringify(payloadObj);
     for (const client of wss.clients) {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(payload);
-      }
+      safeWsSend(client, payload);
     }
   };
 
@@ -1280,7 +1347,7 @@ async function startServer() {
     const payload = JSON.stringify(payloadObj);
     for (const client of wss.clients) {
       if (shouldSendToWsClient(client.readyState, client.bufferedAmount, 4 * 1024 * 1024)) {
-        client.send(payload);
+        safeWsSend(client, payload);
       }
     }
   };
@@ -1350,7 +1417,7 @@ async function startServer() {
     const payload = JSON.stringify({ type: 'real_agent_audio', ...chunk });
     for (const client of realSpeakerClients) {
       if (shouldSendToWsClient(client.readyState, client.bufferedAmount, 256 * 1024)) {
-        client.send(payload);
+        safeWsSend(client, payload);
       }
     }
   });
@@ -1360,7 +1427,7 @@ async function startServer() {
     const payload = JSON.stringify({ type: 'linux_audio', ...chunk });
     for (const client of speakerClients) {
       if (shouldSendToWsClient(client.readyState, client.bufferedAmount, 128 * 1024)) {
-        client.send(payload);
+        safeWsSend(client, payload);
       }
     }
   });
@@ -1380,17 +1447,22 @@ async function startServer() {
   });
 
   wss.on('connection', (ws) => {
+    ws.on('error', () => {
+      // Prevent unhandled WebSocket errors from crashing the server
+    });
     wsAlive.set(ws, true);
     ws.on('pong', () => wsAlive.set(ws, true));
     desktopStore.setViewerCount(wss.clients.size);
-    ws.send(JSON.stringify({ type: 'state', state: desktopStore.getState() }));
-    ws.send(
+    safeWsSend(ws, JSON.stringify({ type: 'state', state: desktopStore.getState() }));
+    safeWsSend(
+      ws,
       JSON.stringify({
         type: 'real_agent_status',
         status: realWin10Bridge.getStatus(),
       }),
     );
-    ws.send(
+    safeWsSend(
+      ws,
       JSON.stringify({
         type: 'execution_target',
         target: realWin10Bridge.getExecutionTarget(),
@@ -1398,7 +1470,7 @@ async function startServer() {
     );
     const lastFrame = realWin10Bridge.getLatestFrame();
     if (lastFrame) {
-      ws.send(JSON.stringify({ type: 'real_agent_frame', frame: lastFrame }));
+      safeWsSend(ws, JSON.stringify({ type: 'real_agent_frame', frame: lastFrame }));
     }
 
     ws.on('message', (raw) => {
@@ -1604,7 +1676,8 @@ async function startServer() {
             case 'user:linux_stream_subscribe':
               if (msg.enabled) {
                 linuxStreamClients.add(ws);
-                ws.send(
+                safeWsSend(
+                  ws,
                   JSON.stringify({
                     type: 'linux_status',
                     status: realLinuxDesktop.getStatus(),
@@ -1612,7 +1685,7 @@ async function startServer() {
                 );
                 const latestLinuxFrame = realLinuxDesktop.getLatestFrame();
                 if (latestLinuxFrame) {
-                  ws.send(JSON.stringify({ type: 'linux_frame', frame: latestLinuxFrame }));
+                  safeWsSend(ws, JSON.stringify({ type: 'linux_frame', frame: latestLinuxFrame }));
                 }
               } else {
                 linuxStreamClients.delete(ws);

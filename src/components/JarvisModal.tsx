@@ -37,6 +37,17 @@ import {
   stepVadState,
 } from '../utils/voiceSession';
 import { authFetch } from '../utils/siteAuthClient.ts';
+import {
+  LIQUID_CARD,
+  LIQUID_CARD_SUBTLE,
+  LIQUID_COMPOSER,
+  LIQUID_INPUT,
+  LIQUID_MODAL_BACKDROP,
+  LIQUID_MODAL_SHELL,
+  LIQUID_SEGMENTED_TAB_ACTIVE,
+  LIQUID_SEGMENTED_TAB_IDLE,
+  LIQUID_SEGMENTED_TRACK,
+} from './liquidGlass.ts';
 
 interface JarvisMessage {
   id: string;
@@ -1260,20 +1271,22 @@ export function JarvisModal({
   return (
     <section
       aria-label="J.A.R.V.I.S. yordamchi"
-      className="w-full h-full flex flex-col bg-[#080C15] text-white overflow-hidden"
+      className="w-full h-full flex flex-col bg-transparent text-white overflow-hidden"
     >
-      {/* Clean Docked Sidebar Header */}
-      <div className="px-3.5 py-2.5 flex items-center justify-between gap-2 border-b border-white/10 bg-white/[0.02] shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <Sparkles className="w-4 h-4 text-cyan-300 shrink-0" strokeWidth={1.75} />
-          <h2 className="text-xs font-medium tracking-[0.22em] text-white/95 select-none truncate">
+      {/* Clean Docked Glass Sidebar Header */}
+      <div className="px-4 py-3 flex items-center justify-between gap-2 border-b border-white/[0.1] bg-white/[0.03] shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-6 h-6 rounded-lg bg-cyan-400/15 border border-cyan-200/30 flex items-center justify-center shrink-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.3)]">
+            <Sparkles className="w-3.5 h-3.5 text-cyan-200" strokeWidth={1.75} />
+          </div>
+          <h2 className="text-xs font-semibold tracking-[0.22em] text-white/95 select-none truncate">
             J.A.R.V.I.S.
           </h2>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
           {mode === 'task' && taskState && (
-            <span className="text-[10px] text-cyan-200/85 font-mono-tabular whitespace-nowrap truncate max-w-[155px]">
+            <span className="text-[10px] text-cyan-200/90 font-mono-tabular whitespace-nowrap truncate max-w-[155px]">
               {getPhaseUzbekLabel(taskState.phase)}
               {taskState.round > 0 ? ` · ${taskState.round}/${taskState.maxRounds}` : ''}
             </span>
@@ -1285,7 +1298,7 @@ export function JarvisModal({
               onClose();
             }}
             aria-label="J.A.R.V.I.S. panelini yopish"
-            className="p-1.5 rounded-lg text-white/70 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
+            className="p-1.5 rounded-xl text-white/70 hover:text-white hover:bg-white/[0.1] border border-transparent hover:border-white/[0.14] transition-all cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
           >
             <X className="w-4 h-4" strokeWidth={1.75} />
           </button>
@@ -1293,21 +1306,21 @@ export function JarvisModal({
       </div>
 
       {/* Mode Switcher Row: Chat | Task | Xotira */}
-      <div className="px-3.5 py-2 border-b border-white/10 bg-[#060911]/60 shrink-0">
+      <div className="px-3.5 py-2.5 border-b border-white/[0.08] bg-white/[0.015] shrink-0">
         <div
           role="tablist"
           aria-label="J.A.R.V.I.S. rejimi"
-          className="grid grid-cols-3 gap-1 p-0.5 rounded-xl bg-white/[0.04] border border-white/10"
+          className={`grid grid-cols-3 gap-1 ${LIQUID_SEGMENTED_TRACK}`}
         >
           <button
             type="button"
             role="tab"
             aria-selected={mode === 'chat'}
             onClick={() => setMode('chat')}
-            className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-medium whitespace-nowrap transition-all duration-150 cursor-pointer ${
               mode === 'chat'
-                ? 'bg-white/15 text-white shadow-sm'
-                : 'text-white/60 hover:text-white'
+                ? LIQUID_SEGMENTED_TAB_ACTIVE
+                : LIQUID_SEGMENTED_TAB_IDLE
             }`}
           >
             <MessageSquare className="w-3.5 h-3.5" strokeWidth={1.75} />
@@ -1321,10 +1334,10 @@ export function JarvisModal({
               if (liveModeRef.current) stopLiveMode();
               setMode('task');
             }}
-            className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-medium whitespace-nowrap transition-all duration-150 cursor-pointer ${
               mode === 'task'
-                ? 'bg-cyan-500/25 text-cyan-50 shadow-sm'
-                : 'text-white/60 hover:text-white'
+                ? 'bg-cyan-400/22 text-cyan-50 border border-cyan-200/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.34),0_4px_12px_rgba(6,182,212,0.18)]'
+                : LIQUID_SEGMENTED_TAB_IDLE
             }`}
           >
             <Bot className="w-3.5 h-3.5" strokeWidth={1.75} />
@@ -1338,10 +1351,10 @@ export function JarvisModal({
               if (liveModeRef.current) stopLiveMode();
               setMode('memory');
             }}
-            className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-medium whitespace-nowrap transition-all duration-150 cursor-pointer ${
               mode === 'memory'
-                ? 'bg-violet-500/30 text-violet-50 shadow-sm'
-                : 'text-white/60 hover:text-white'
+                ? 'bg-violet-400/24 text-violet-50 border border-violet-200/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.34),0_4px_12px_rgba(139,92,246,0.2)]'
+                : LIQUID_SEGMENTED_TAB_IDLE
             }`}
           >
             <Brain className="w-3.5 h-3.5" strokeWidth={1.75} />
@@ -1376,7 +1389,7 @@ export function JarvisModal({
                             key={qp}
                             type="button"
                             onClick={() => setInput(qp)}
-                            className="w-full px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] border border-white/10 text-[11px] text-white/85 text-left cursor-pointer transition-colors"
+                            className={`w-full px-3.5 py-2.5 ${LIQUID_CARD_SUBTLE} hover:bg-white/[0.1] hover:border-white/[0.18] text-[11px] text-white/88 text-left cursor-pointer transition-all duration-150`}
                           >
                             {qp}
                           </button>
@@ -1388,7 +1401,7 @@ export function JarvisModal({
 
                 {messages.length === 0 && liveMode && (
                   <div className="flex justify-start">
-                    <div className="max-w-[88%] rounded-2xl rounded-tl-md px-3.5 py-2 text-xs leading-relaxed bg-white/[0.06] border border-cyan-300/25 text-white/90">
+                    <div className={`max-w-[88%] rounded-2xl rounded-tl-md px-3.5 py-2.5 text-xs leading-relaxed ${LIQUID_CARD_SUBTLE} border-cyan-300/30 text-white/92`}>
                       Janob, jonli muloqot rejimi yoqildi. Buyrug‘ingizni ayting.
                     </div>
                   </div>
@@ -1400,17 +1413,17 @@ export function JarvisModal({
                     className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                   >
                     <div
-                      className={`max-w-[88%] rounded-2xl px-3.5 py-2 text-xs leading-relaxed border ${
+                      className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed border backdrop-blur-md ${
                         msg.isError
-                          ? 'bg-rose-500/15 border-rose-300/35 text-rose-100 rounded-tl-md'
+                          ? 'bg-rose-500/18 border-rose-300/35 text-rose-100 rounded-tl-md shadow-[inset_0_1px_0_rgba(255,255,255,0.16)]'
                           : msg.role === 'user'
-                            ? 'bg-white/[0.12] border-white/20 text-white rounded-tr-md'
-                            : 'bg-white/[0.05] border-white/10 text-white/95 rounded-tl-md'
+                            ? 'bg-gradient-to-br from-cyan-400/22 to-sky-500/14 border-cyan-200/30 text-white rounded-tr-md shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_6px_18px_rgba(0,0,0,0.22)]'
+                            : 'bg-white/[0.06] border-white/[0.12] text-white/95 rounded-tl-md shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_6px_18px_rgba(0,0,0,0.2)]'
                       }`}
                     >
                       <div className="whitespace-pre-wrap break-words">{msg.text}</div>
                       {msg.tools && msg.tools.length > 0 && (
-                        <div className="mt-1.5 pt-1 border-t border-white/10 text-[10px] text-cyan-200/70 font-mono-tabular break-words">
+                        <div className="mt-1.5 pt-1.5 border-t border-white/[0.1] text-[10px] text-cyan-200/80 font-mono-tabular break-words">
                           {msg.tools.join(' · ')}
                         </div>
                       )}
@@ -1420,13 +1433,13 @@ export function JarvisModal({
 
                 {sending && (
                   <div className="flex justify-start">
-                    <div className="max-w-[88%] rounded-2xl rounded-tl-md px-3.5 py-2 text-xs bg-white/[0.05] border border-white/15 text-white/75 space-y-1">
+                    <div className={`max-w-[88%] rounded-2xl rounded-tl-md px-3.5 py-2.5 text-xs ${LIQUID_CARD_SUBTLE} text-white/80 space-y-1`}>
                       <div className="flex items-center gap-2">
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-300" strokeWidth={1.75} />
                         <span>Bajarilmoqda...</span>
                       </div>
                       {liveTools.length > 0 && (
-                        <div className="text-[10px] text-cyan-200/70 font-mono-tabular break-words">
+                        <div className="text-[10px] text-cyan-200/75 font-mono-tabular break-words">
                           {liveTools.join(' · ')}
                         </div>
                       )}
@@ -1439,7 +1452,7 @@ export function JarvisModal({
               {liveMode && phaseLabel && (
                 <div
                   aria-live="polite"
-                  className="mx-3.5 mb-1.5 px-3 py-1.5 rounded-xl bg-cyan-500/12 border border-cyan-300/30 flex items-center justify-between gap-2 text-[11px] text-cyan-100 shrink-0"
+                  className="mx-3.5 mb-2 px-3 py-1.5 rounded-xl bg-cyan-400/14 backdrop-blur-md border border-cyan-200/30 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] flex items-center justify-between gap-2 text-[11px] text-cyan-50 shrink-0"
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <span
@@ -1452,29 +1465,29 @@ export function JarvisModal({
                   <button
                     type="button"
                     onClick={stopLiveMode}
-                    className="text-[10px] text-cyan-200 hover:text-white underline cursor-pointer shrink-0"
+                    className="text-[10px] text-cyan-100 hover:text-white underline cursor-pointer shrink-0"
                   >
                     To‘xtatish
                   </button>
                 </div>
               )}
 
-              {/* Bottom Chat Composer with Inline Live Mic + Send (AI Studio style) */}
+              {/* Bottom Chat Composer with Inline Live Mic + Send */}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   void sendMessage();
                 }}
-                className="px-3.5 pt-2 pb-3 border-t border-white/10 bg-[#060911]/80 shrink-0"
+                className="px-3.5 pt-2.5 pb-3.5 border-t border-white/[0.08] bg-white/[0.015] shrink-0"
               >
-                <div className="flex items-center gap-1.5 rounded-2xl bg-white/[0.06] border border-white/15 focus-within:border-cyan-300/50 transition-colors px-3 py-1.5">
+                <div className={`flex items-center gap-1.5 ${LIQUID_COMPOSER} px-3 py-1.5`}>
                   <input
                     type="text"
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
                     placeholder="Xabar yuborish..."
                     aria-label="Xabar yuborish"
-                    className="flex-1 min-w-0 bg-transparent text-xs text-white placeholder:text-white/45 focus:outline-none py-1"
+                    className="flex-1 min-w-0 bg-transparent text-xs text-white placeholder:text-white/48 focus:outline-none py-1"
                   />
 
                   <button
@@ -1483,12 +1496,12 @@ export function JarvisModal({
                     aria-pressed={liveMode}
                     aria-label={liveMode ? 'Jonli ovozli muloqotni to‘xtatish' : 'Jonli ovozli muloqotni yoqish'}
                     title={liveMode ? 'Jonli ovozli muloqotni to‘xtatish' : 'Jonli ovozli muloqot'}
-                    className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer ${
+                    className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-all cursor-pointer border ${
                       liveMode
-                        ? `bg-cyan-400/25 border border-cyan-300/70 text-cyan-100 shadow-[0_0_14px_rgba(34,211,238,0.45)] ${
+                        ? `bg-cyan-400/28 border-cyan-200/65 text-cyan-50 shadow-[0_0_18px_rgba(34,211,238,0.42)] ${
                             speechActive || voicePhase === 'speaking' ? 'animate-pulse' : ''
                           }`
-                        : 'bg-white/[0.08] hover:bg-white/[0.16] text-white/80 hover:text-white'
+                        : 'bg-white/[0.08] border-white/[0.12] hover:bg-white/[0.16] text-white/82 hover:text-white'
                     }`}
                   >
                     {!liveMode ? (
@@ -1504,7 +1517,7 @@ export function JarvisModal({
                     type="submit"
                     disabled={sending || !input.trim()}
                     aria-label="Xabarni yuborish"
-                    className="w-8 h-8 rounded-full bg-white text-[#080C15] hover:bg-cyan-100 disabled:bg-white/15 disabled:text-white/40 flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:cursor-default"
+                    className="w-8 h-8 rounded-full bg-gradient-to-b from-white to-cyan-100 text-[#070B14] hover:from-cyan-50 hover:to-cyan-200 disabled:from-white/[0.12] disabled:to-white/[0.08] disabled:text-white/40 flex items-center justify-center shrink-0 transition-all cursor-pointer disabled:cursor-default shadow-[0_4px_14px_rgba(255,255,255,0.2)] disabled:shadow-none"
                   >
                     <Send className="w-3.5 h-3.5" strokeWidth={2} />
                   </button>
@@ -1533,7 +1546,7 @@ export function JarvisModal({
                           key={sample}
                           type="button"
                           onClick={() => void startNewTask(sample)}
-                          className="px-3 py-1.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] border border-white/20 text-[11px] text-white/90 text-left transition-colors cursor-pointer"
+                          className={`px-3 py-2 ${LIQUID_CARD_SUBTLE} hover:bg-white/[0.11] hover:border-white/[0.18] text-[11px] text-white/90 text-left transition-all cursor-pointer`}
                         >
                           {sample}
                         </button>
@@ -1543,7 +1556,7 @@ export function JarvisModal({
                 )}
 
                 {taskError && (
-                  <div className="p-2.5 rounded-xl bg-rose-500/20 border border-rose-300/40 text-rose-100 flex items-start gap-2">
+                  <div className="p-2.5 rounded-2xl bg-rose-500/18 backdrop-blur-md border border-rose-300/35 text-rose-100 flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-200" strokeWidth={1.75} />
                     <span>{taskError}</span>
                   </div>
@@ -1551,7 +1564,7 @@ export function JarvisModal({
 
                 {/* Clarification Questions */}
                 {taskState && taskState.phase === 'clarifying' && taskState.questions.length > 0 && (
-                  <div className="space-y-3 rounded-xl bg-black/30 border border-white/15 p-3">
+                  <div className={`space-y-3 ${LIQUID_CARD} p-3.5`}>
                     <div className="text-white/95 font-medium">
                       {taskState.clarificationSummary || 'Loyiha detallarini aniqlashtiraylik, Janob:'}
                     </div>
@@ -1632,7 +1645,7 @@ export function JarvisModal({
 
                     {/* Plan Steps */}
                     {taskState.plan.length > 0 && (
-                      <div className="space-y-1 rounded-xl bg-black/25 border border-white/15 p-2.5">
+                      <div className={`space-y-1.5 ${LIQUID_CARD} p-3`}>
                         {taskState.plan.map((step, idx) => (
                           <div key={step.id} className="flex items-start gap-2 text-[11px]">
                             {step.status === 'done' ? (
@@ -1677,7 +1690,7 @@ export function JarvisModal({
 
                     {/* Live Screenshot Proof + Self Evaluation */}
                     {(taskState.latestScreenshot || taskState.evaluation) && (
-                      <div className="grid grid-cols-1 gap-3 rounded-xl bg-black/30 border border-white/15 p-3">
+                      <div className={`grid grid-cols-1 gap-3 ${LIQUID_CARD} p-3.5`}>
                         {taskState.latestScreenshot && (
                           <div className="space-y-1.5">
                             <div className="flex items-center justify-between text-[11px] text-white/75">
@@ -1834,9 +1847,9 @@ export function JarvisModal({
                   e.preventDefault();
                   void startNewTask();
                 }}
-                className="px-3.5 pt-1.5 pb-3 border-t border-white/10 flex items-center gap-2 shrink-0"
+                className="px-3.5 pt-2.5 pb-3.5 border-t border-white/[0.08] bg-white/[0.015] flex items-center gap-2 shrink-0"
               >
-                <div className="flex-1 relative flex items-center rounded-full backdrop-blur-xl bg-white/[0.08] border border-white/30 px-3.5 py-1.5">
+                <div className={`flex-1 relative flex items-center ${LIQUID_COMPOSER} px-3.5 py-2`}>
                   <input
                     type="text"
                     value={taskInput}
@@ -1874,7 +1887,7 @@ export function JarvisModal({
               <div className="flex-1 min-h-0 overflow-y-auto win10-scroll px-4 py-3 space-y-3 text-xs">
                 {/* Adaptive Psychological Profile Card */}
                 {memoryProfile && (
-                  <div className="rounded-xl bg-black/35 border border-violet-300/25 p-3 space-y-2">
+                  <div className={`${LIQUID_CARD} border-violet-200/20 p-3.5 space-y-2.5`}>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="inline-flex items-center gap-1.5 text-violet-100 font-medium">
                         <Brain className="w-3.5 h-3.5 text-violet-300" strokeWidth={1.75} />
@@ -1885,21 +1898,21 @@ export function JarvisModal({
                       </span>
                     </div>
                     <div className="grid grid-cols-2 gap-2 text-[11px]">
-                      <div className="rounded-lg bg-white/[0.05] border border-white/10 px-2.5 py-1.5">
+                      <div className={`${LIQUID_CARD_SUBTLE} px-2.5 py-1.5`}>
                         <div className="text-[10px] text-white/50">Muloqot uslubi</div>
                         <div className="text-white/95 font-medium capitalize">{memoryProfile.communicationStyle}</div>
                       </div>
-                      <div className="rounded-lg bg-white/[0.05] border border-white/10 px-2.5 py-1.5">
+                      <div className={`${LIQUID_CARD_SUBTLE} px-2.5 py-1.5`}>
                         <div className="text-[10px] text-white/50">Texnik daraja</div>
                         <div className="text-white/95 font-medium capitalize">{memoryProfile.technicalDepth}</div>
                       </div>
-                      <div className="rounded-lg bg-white/[0.05] border border-white/10 px-2.5 py-1.5">
+                      <div className={`${LIQUID_CARD_SUBTLE} px-2.5 py-1.5`}>
                         <div className="text-[10px] text-white/50">Kayfiyat / Charchoq</div>
                         <div className="text-white/95 font-medium capitalize">
                           {memoryProfile.detectedMood} · {memoryProfile.fatigueLevel}
                         </div>
                       </div>
-                      <div className="rounded-lg bg-white/[0.05] border border-white/10 px-2.5 py-1.5">
+                      <div className={`${LIQUID_CARD_SUBTLE} px-2.5 py-1.5`}>
                         <div className="text-[10px] text-white/50">Ish ritmi</div>
                         <div className="text-white/90 truncate" title={memoryProfile.workRhythm}>
                           {memoryProfile.workRhythm}
@@ -1912,7 +1925,7 @@ export function JarvisModal({
                         {memoryProfile.interests.map((item) => (
                           <span
                             key={item}
-                            className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-300/25 text-[10px] text-violet-100"
+                            className="px-2 py-0.5 rounded-md bg-violet-400/18 border border-violet-200/25 text-[10px] text-violet-100"
                           >
                             {item}
                           </span>
@@ -1920,7 +1933,7 @@ export function JarvisModal({
                       </div>
                     )}
                     {memoryProfile.proactivePredictions.length > 0 && (
-                      <div className="text-[11px] text-cyan-100/90 bg-cyan-500/10 border border-cyan-300/20 rounded-lg px-2.5 py-1.5">
+                      <div className="text-[11px] text-cyan-100/92 bg-cyan-400/12 border border-cyan-200/25 rounded-xl px-2.5 py-1.5">
                         Proaktiv taxmin: {memoryProfile.proactivePredictions[0]}
                       </div>
                     )}
@@ -1928,7 +1941,7 @@ export function JarvisModal({
                 )}
 
                 {/* 4-Stage Self-Training Protocol */}
-                <div className="rounded-xl bg-black/30 border border-white/15 p-3 space-y-2.5">
+                <div className={`${LIQUID_CARD} p-3.5 space-y-2.5`}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="inline-flex items-center gap-1.5 font-medium text-white/95">
                       <Sparkles className="w-3.5 h-3.5 text-cyan-300 shrink-0" strokeWidth={1.75} />
@@ -2024,7 +2037,7 @@ export function JarvisModal({
                         value={memorySearch}
                         onChange={(e) => setMemorySearch(e.target.value)}
                         placeholder="Xotiradan qidirish..."
-                        className="w-full pl-7 pr-2.5 py-1.5 rounded-lg bg-black/40 border border-white/15 text-[11px] text-white placeholder:text-white/45 focus:outline-none focus:border-cyan-300/60"
+                        className={`${LIQUID_INPUT} pl-7 pr-2.5 py-1.5 rounded-xl text-[11px]`}
                       />
                     </div>
                   </div>
@@ -2035,7 +2048,7 @@ export function JarvisModal({
                       <span>Xotira yuklanmoqda...</span>
                     </div>
                   ) : memoryEntries.length === 0 ? (
-                    <div className="rounded-xl bg-black/25 border border-white/10 p-4 text-center text-white/60 text-[11px]">
+                    <div className={`${LIQUID_CARD_SUBTLE} p-4 text-center text-white/60 text-[11px]`}>
                       Cloud Storage xotirasida hozircha saqlangan bilim topilmadi. Yuqoridan mavzu kiriting yoki Chatda “O‘zingni o‘qit” buyrug‘ini bering.
                     </div>
                   ) : (
@@ -2045,7 +2058,7 @@ export function JarvisModal({
                         return (
                           <div
                             key={entry.id}
-                            className="rounded-xl bg-black/30 border border-white/15 p-2.5 space-y-1.5"
+                            className={`${LIQUID_CARD_SUBTLE} p-3 space-y-1.5`}
                           >
                             <div className="flex items-start justify-between gap-2">
                               <button
@@ -2120,13 +2133,13 @@ export function JarvisModal({
           aria-modal="true"
           aria-label="Skrinshot ko‘rinishi"
           onClick={() => setZoomScreenshot(null)}
-          className="fixed inset-0 z-[90] bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+          className={`${LIQUID_MODAL_BACKDROP} z-[90]`}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="max-w-4xl w-full rounded-2xl bg-[#0A101C] border border-white/25 overflow-hidden shadow-2xl"
+            className={`${LIQUID_MODAL_SHELL} max-w-4xl`}
           >
-            <div className="px-4 py-2.5 border-b border-white/15 flex items-center justify-between text-xs text-white/90">
+            <div className="px-4 py-3 border-b border-white/[0.12] flex items-center justify-between text-xs text-white/92">
               <span>{zoomScreenshot.caption}</span>
               <button
                 type="button"

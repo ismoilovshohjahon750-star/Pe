@@ -151,6 +151,10 @@ class RealWin10Bridge {
     this.emitStatus();
     this.setExecutionTarget('real-win10');
 
+    ws.on('error', () => {
+      // Prevent unhandled socket errors from crashing the server process
+    });
+
     ws.on('message', (raw) => {
       if (this.agentSocket !== ws) return;
       try {
@@ -306,7 +310,6 @@ class RealWin10Bridge {
     this.clearGraceTimer();
     const socket = this.agentSocket;
     const hadAgent = Boolean(socket || this.status.connected || this.status.reconnecting);
-    let agentStoppedSelf = false;
 
     if (socket && socket.readyState === 1 /* WebSocket.OPEN */) {
       const requestId = `disconnect-${Date.now().toString(36)}`;
@@ -318,7 +321,6 @@ class RealWin10Bridge {
         this.pending.set(requestId, {
           resolve: () => {
             clearTimeout(timer);
-            agentStoppedSelf = true;
             resolve();
           },
           reject: () => {
@@ -424,7 +426,8 @@ class RealWin10Bridge {
   }
 
   async executeOnAgent(tool: string, args: Record<string, unknown>): Promise<unknown> {
-    if (!this.agentSocket || !this.status.connected) {
+    const socket = this.agentSocket;
+    if (!socket || !this.status.connected || socket.readyState !== 1 /* WebSocket.OPEN */) {
       if (this.status.reconnecting) {
         throw new Error('Real Windows 10 Pro agent is reconnecting, please retry in a moment');
       }
@@ -442,14 +445,20 @@ class RealWin10Bridge {
         reject(new Error(`Timeout waiting for real Windows 10 agent on ${tool}`));
       }, timeoutMs);
       this.pending.set(requestId, { resolve, reject, timer });
-      this.agentSocket!.send(
-        JSON.stringify({
-          type: 'cmd:exec',
-          requestId,
-          tool,
-          args,
-        }),
-      );
+      try {
+        socket.send(
+          JSON.stringify({
+            type: 'cmd:exec',
+            requestId,
+            tool,
+            args,
+          }),
+        );
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(requestId);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
     });
   }
 }

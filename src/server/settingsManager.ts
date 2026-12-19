@@ -77,63 +77,113 @@ export function getSettingsKeys(): {
   return { geminiKeys, groqKeys, openRouterKeys };
 }
 
-export function saveSettingsKeys(data: {
-  geminiKeys?: string[];
-  groqKeys?: string[];
-  openRouterKeys?: string[];
-}): void {
-  const envLines: string[] = [];
+const MANAGED_KEY_RE = /^(GEMINI|GROQ|OPENROUTER)_API_KEY(S|_\d+)?$/;
 
-  const cleanList = (list?: string[]) =>
-    (list || []).map((k) => k.trim()).filter((k) => k.length >= 8 && !k.includes('MY_') && !k.includes('YOUR_'));
+function sanitizeEnvValue(val: string): string {
+  return val.replace(/[\r\n"\\]+/g, '').trim();
+}
+
+export function mergeEnvWithProviderKeys(
+  existingEnvText: string,
+  data: {
+    geminiKeys?: string[];
+    groqKeys?: string[];
+    openRouterKeys?: string[];
+  },
+): { content: string; gemini: string[]; groq: string[]; openRouter: string[] } {
+  const cleanList = (list?: string[]) => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of list || []) {
+      const k = sanitizeEnvValue(String(raw || ''));
+      if (k.length >= 8 && !k.includes('MY_') && !k.includes('YOUR_') && !seen.has(k)) {
+        seen.add(k);
+        out.push(k);
+      }
+    }
+    return out;
+  };
 
   const gemini = cleanList(data.geminiKeys);
   const groq = cleanList(data.groqKeys);
   const openRouter = cleanList(data.openRouterKeys);
 
-  if (gemini.length > 0) {
-    envLines.push(`GEMINI_API_KEY="${gemini[0]}"`);
-    envLines.push(`GEMINI_API_KEYS="${gemini.join(',')}"`);
-    gemini.forEach((k, idx) => {
-      envLines.push(`GEMINI_API_KEY_${idx + 1}="${k}"`);
-      process.env[`GEMINI_API_KEY_${idx + 1}`] = k;
+  const preservedLines: string[] = [];
+  for (const line of existingEnvText.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (!trimmed.startsWith('#') && eqIdx > 0) {
+      const key = trimmed.slice(0, eqIdx).trim();
+      if (MANAGED_KEY_RE.test(key)) {
+        continue;
+      }
+    }
+    preservedLines.push(line);
+  }
+
+  const nextLines: string[] = [...preservedLines];
+
+  const appendProvider = (prefix: string, keys: string[]) => {
+    if (keys.length === 0) return;
+    nextLines.push(`${prefix}_API_KEY="${keys[0]}"`);
+    nextLines.push(`${prefix}_API_KEYS="${keys.join(',')}"`);
+    keys.forEach((k, idx) => {
+      nextLines.push(`${prefix}_API_KEY_${idx + 1}="${k}"`);
     });
-    process.env.GEMINI_API_KEY = gemini[0];
-    process.env.GEMINI_API_KEYS = gemini.join(',');
+  };
+
+  appendProvider('GEMINI', gemini);
+  appendProvider('GROQ', groq);
+  appendProvider('OPENROUTER', openRouter);
+
+  return {
+    content: nextLines.join('\n') + (nextLines.length > 0 ? '\n' : ''),
+    gemini,
+    groq,
+    openRouter,
+  };
+}
+
+function clearManagedProcessEnv(): void {
+  for (const envKey of Object.keys(process.env)) {
+    if (MANAGED_KEY_RE.test(envKey)) {
+      delete process.env[envKey];
+    }
+  }
+}
+
+export function saveSettingsKeys(data: {
+  geminiKeys?: string[];
+  groqKeys?: string[];
+  openRouterKeys?: string[];
+}): void {
+  let existingText = '';
+  try {
+    if (fs.existsSync(ENV_PATH)) {
+      existingText = fs.readFileSync(ENV_PATH, 'utf-8');
+    }
+  } catch {
+    existingText = '';
   }
 
-  if (groq.length > 0) {
-    envLines.push(`GROQ_API_KEY="${groq[0]}"`);
-    envLines.push(`GROQ_API_KEYS="${groq.join(',')}"`);
-    groq.forEach((k, idx) => {
-      envLines.push(`GROQ_API_KEY_${idx + 1}="${k}"`);
-      process.env[`GROQ_API_KEY_${idx + 1}`] = k;
+  const merged = mergeEnvWithProviderKeys(existingText, data);
+
+  clearManagedProcessEnv();
+  const applyEnv = (prefix: string, keys: string[]) => {
+    if (keys.length === 0) return;
+    process.env[`${prefix}_API_KEY`] = keys[0];
+    process.env[`${prefix}_API_KEYS`] = keys.join(',');
+    keys.forEach((k, idx) => {
+      process.env[`${prefix}_API_KEY_${idx + 1}`] = k;
     });
-    process.env.GROQ_API_KEY = groq[0];
-    process.env.GROQ_API_KEYS = groq.join(',');
-  }
+  };
+  applyEnv('GEMINI', merged.gemini);
+  applyEnv('GROQ', merged.groq);
+  applyEnv('OPENROUTER', merged.openRouter);
 
-  if (openRouter.length > 0) {
-    envLines.push(`OPENROUTER_API_KEY="${openRouter[0]}"`);
-    envLines.push(`OPENROUTER_API_KEYS="${openRouter.join(',')}"`);
-    openRouter.forEach((k, idx) => {
-      envLines.push(`OPENROUTER_API_KEY_${idx + 1}="${k}"`);
-      process.env[`OPENROUTER_API_KEY_${idx + 1}`] = k;
-    });
-    process.env.OPENROUTER_API_KEY = openRouter[0];
-    process.env.OPENROUTER_API_KEYS = openRouter.join(',');
-  }
-
-  if (process.env.APP_URL) {
-    envLines.push(`APP_URL="${process.env.APP_URL}"`);
-  }
-  if (process.env.GEMINI_BASE_URL) {
-    envLines.push(`GEMINI_BASE_URL="${process.env.GEMINI_BASE_URL}"`);
-  }
-  if (process.env.SITE_ACCESS_PIN) {
-    envLines.push(`SITE_ACCESS_PIN="${process.env.SITE_ACCESS_PIN}"`);
-  }
-
-  fs.writeFileSync(ENV_PATH, envLines.join('\n') + '\n', 'utf-8');
+  const tmpPath = `${ENV_PATH}.tmp.${process.pid}`;
+  fs.writeFileSync(tmpPath, merged.content, 'utf-8');
+  fs.renameSync(tmpPath, ENV_PATH);
   dotenv.config({ path: ENV_PATH, override: true });
 }
