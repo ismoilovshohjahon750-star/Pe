@@ -14,6 +14,7 @@ import {
   isLikelyActionRequest,
   looksLikeCompletedClaim,
   normalizeAudioMimeType,
+  normalizeDesktopToolArgs,
   pruneOldScreenshots,
   resetGeminiLocationBlock,
   runJarvisChat,
@@ -460,3 +461,40 @@ test('503 on one model immediately switches to alternative healthy models across
   }
 });
 
+test('scaleNormalizedPoint and normalizeDesktopToolArgs sanitize NaN coordinates, click button aliases, and scroll bounds', () => {
+  assert.deepEqual(scaleNormalizedPoint(Number.NaN, undefined, 1920, 1080), { x: 960, y: 540 });
+  assert.deepEqual(scaleNormalizedPoint('bad', Number.POSITIVE_INFINITY, 0, -5), { x: 640, y: 360 });
+
+  assert.deepEqual(
+    normalizeDesktopToolArgs('desktop_click', { x: 500, y: 500, button: 'double-click' }, 1280, 720),
+    { x: 640, y: 360, button: 'double' },
+  );
+  assert.deepEqual(
+    normalizeDesktopToolArgs('desktop_scroll', { x: 250, y: 500, direction: 'UP', clicks: 99 }, 1000, 1000),
+    { x: 250, y: 500, direction: 'up', clicks: 25 },
+  );
+  assert.deepEqual(
+    normalizeDesktopToolArgs('desktop_scroll', { direction: 'sideways', clicks: Number.NaN }, 1000, 1000),
+    { x: 500, y: 500, direction: 'down', clicks: 3 },
+  );
+});
+
+test('guardEmptyExecutionReply surfaces partial tool failures and isLikelyActionRequest detects Uzbek voice navigation', () => {
+  assert.equal(isLikelyActionRequest('pastga sur'), true);
+  assert.equal(isLikelyActionRequest('orqaga qayt'), true);
+  assert.equal(isLikelyActionRequest('musiqani qo‘y'), true);
+
+  const partialReply = guardEmptyExecutionReply(
+    'Bajarildi, Janob!',
+    [
+      { name: 'open_app', ok: true },
+      { name: 'desktop_click', ok: false, error: 'Element topilmadi' },
+    ],
+    'Chrome och va tugmani bos',
+  );
+  assert.ok(partialReply.includes('desktop_click'));
+  assert.ok(partialReply.includes('Element topilmadi'));
+
+  const systemPrompt = buildJarvisSystemInstruction('Debian 12');
+  assert.ok(systemPrompt.includes('ANIQLIK PROTOKOLI'));
+});

@@ -1,14 +1,19 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
-import { Cpu, LogOut, Menu, Plug, Settings, Smartphone, User, X } from 'lucide-react';
+import { Cpu, LogOut, Menu, Mic, Plug, Settings, Smartphone, Square, User, Volume2, X } from 'lucide-react';
 import {
   LIQUID_CARD,
+  LIQUID_FLOAT_BAR,
   LIQUID_HEADER,
   LIQUID_MENU_POPOVER,
   LIQUID_PILL_BTN,
   LIQUID_PILL_BTN_PRIMARY,
   LIQUID_SIDEBAR,
 } from './components/liquidGlass.ts';
+import type {
+  JarvisLiveVoiceSnapshot,
+  JarvisVoiceHandle,
+} from './components/JarvisModal.tsx';
 import { SiteAuthGate, type AuthSuccessPayload } from './components/SiteAuthGate.tsx';
 import type {
   AuthenticatedOperator,
@@ -95,8 +100,16 @@ export default function App() {
   const [jarvisOpen, setJarvisOpen] = useState(false);
   const [jarvisMounted, setJarvisMounted] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [liveVoice, setLiveVoice] = useState<JarvisLiveVoiceSnapshot>({
+    active: false,
+    phase: 'idle',
+    speechActive: false,
+    activeTools: [],
+    lastReply: '',
+  });
 
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const jarvisVoiceHandleRef = useRef<JarvisVoiceHandle | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const lastWsFrameAtRef = useRef<number>(0);
   const executionTargetRef = useRef<ExecutionTarget>('linux');
@@ -143,6 +156,14 @@ export default function App() {
     setPcModalOpen(false);
     setSettingsModalOpen(false);
     setJarvisOpen(false);
+    setJarvisMounted(false);
+    setLiveVoice({
+      active: false,
+      phase: 'idle',
+      speechActive: false,
+      activeTools: [],
+      lastReply: '',
+    });
     setMenuOpen(false);
     wsRef.current?.close();
     wsRef.current = null;
@@ -762,13 +783,95 @@ export default function App() {
               setJarvisOpen((prev) => !prev);
             }}
             aria-pressed={jarvisOpen}
-            className={`${LIQUID_PILL_BTN} ${jarvisOpen ? '!border-cyan-300/60 shadow-[0_0_18px_rgba(34,211,238,0.28)]' : ''}`}
+            className={`${LIQUID_PILL_BTN} ${
+              jarvisOpen || liveVoice.active
+                ? '!border-cyan-300/60 shadow-[0_0_18px_rgba(34,211,238,0.28)]'
+                : ''
+            }`}
           >
+            {liveVoice.active && (
+              <span
+                aria-hidden="true"
+                className={`w-2 h-2 rounded-full relative z-10 shrink-0 ${
+                  liveVoice.phase === 'speaking'
+                    ? 'bg-emerald-300 animate-ping'
+                    : liveVoice.speechActive
+                      ? 'bg-cyan-200 animate-ping'
+                      : 'bg-cyan-300 animate-pulse'
+                }`}
+              />
+            )}
             <Cpu className="w-3.5 h-3.5 text-cyan-300 relative z-10" strokeWidth={1.75} />
             <span className="relative z-10 font-semibold text-cyan-300">J.A.R.V.I.S.</span>
           </button>
         </div>
       </header>
+
+      {/* Floating Background Live Voice Control Pill when Jarvis panel is closed */}
+      {liveVoice.active && !jarvisOpen && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed top-[3.75rem] right-3 z-50 ${LIQUID_FLOAT_BAR} border-cyan-300/45 px-2 py-1.5 flex items-center gap-2 max-w-[min(92vw,320px)] shadow-[0_12px_36px_rgba(0,0,0,0.45),0_0_20px_rgba(34,211,238,0.22)]`}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setJarvisMounted(true);
+              setJarvisOpen(true);
+            }}
+            title="J.A.R.V.I.S. oynasini ochish"
+            className="flex items-center gap-2 min-w-0 flex-1 text-left px-1.5 py-0.5 rounded-full hover:bg-white/[0.08] transition-colors cursor-pointer"
+          >
+            <span className="w-6 h-6 rounded-full bg-cyan-400/25 border border-cyan-200/50 flex items-center justify-center shrink-0">
+              {liveVoice.phase === 'speaking' ? (
+                <Volume2 className="w-3.5 h-3.5 text-emerald-200 animate-pulse" strokeWidth={1.75} />
+              ) : (
+                <Mic
+                  className={`w-3.5 h-3.5 text-cyan-100 ${
+                    liveVoice.speechActive || liveVoice.phase === 'thinking' ? 'animate-pulse' : ''
+                  }`}
+                  strokeWidth={1.75}
+                />
+              )}
+            </span>
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-cyan-50 truncate">
+                {liveVoice.phase === 'listening'
+                  ? liveVoice.speechActive
+                    ? 'Eshitmoqdaman...'
+                    : 'Fonda tinglayapman'
+                  : liveVoice.phase === 'transcribing'
+                    ? 'Aniqlanmoqda...'
+                    : liveVoice.phase === 'thinking'
+                      ? 'Bajarilmoqda...'
+                      : liveVoice.phase === 'speaking'
+                        ? 'Gapirmoqda...'
+                        : 'Jonli muloqot'}
+              </div>
+              {liveVoice.activeTools.length > 0 ? (
+                <div className="text-[10px] text-cyan-200/80 font-mono-tabular truncate">
+                  {liveVoice.activeTools[liveVoice.activeTools.length - 1]}
+                </div>
+              ) : (
+                <div className="text-[10px] text-white/55 truncate">
+                  Oynani ochish uchun bosing
+                </div>
+              )}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => jarvisVoiceHandleRef.current?.stop()}
+            aria-label="Fon ovozli muloqotni to‘xtatish"
+            title="Ovozli muloqotni to‘xtatish"
+            className="w-7 h-7 rounded-full bg-rose-500/25 hover:bg-rose-500/40 border border-rose-300/45 text-rose-100 flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+          >
+            <Square className="w-3 h-3 fill-current" strokeWidth={2} />
+          </button>
+        </div>
+      )}
 
       <main className="flex-1 min-h-0 flex flex-row overflow-hidden relative z-10">
         {jarvisOpen && (
@@ -800,6 +903,8 @@ export default function App() {
                 userGreeting={effectiveSettings.assistantGreeting}
                 quickPrompts={effectiveSettings.quickPrompts}
                 pendingPrompt={pendingPrompt}
+                onLiveVoiceChange={setLiveVoice}
+                voiceHandleRef={jarvisVoiceHandleRef}
               />
             </Suspense>
           </aside>

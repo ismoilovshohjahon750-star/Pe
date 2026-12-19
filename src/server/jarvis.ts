@@ -431,12 +431,82 @@ export function scaleNormalizedPoint(
   screenWidth: number,
   screenHeight: number,
 ): { x: number; y: number } {
-  const nx = Math.max(0, Math.min(1000, Number(x ?? 500)));
-  const ny = Math.max(0, Math.min(1000, Number(y ?? 500)));
+  const safeW = Number.isFinite(screenWidth) && screenWidth > 0 ? screenWidth : 1280;
+  const safeH = Number.isFinite(screenHeight) && screenHeight > 0 ? screenHeight : 720;
+  const rawX = Number(x);
+  const rawY = Number(y);
+  const nx = Math.max(0, Math.min(1000, Number.isFinite(rawX) ? rawX : 500));
+  const ny = Math.max(0, Math.min(1000, Number.isFinite(rawY) ? rawY : 500));
   return {
-    x: Math.max(0, Math.min(screenWidth - 1, Math.round((nx / 1000) * screenWidth))),
-    y: Math.max(0, Math.min(screenHeight - 1, Math.round((ny / 1000) * screenHeight))),
+    x: Math.max(0, Math.min(safeW - 1, Math.round((nx / 1000) * safeW))),
+    y: Math.max(0, Math.min(safeH - 1, Math.round((ny / 1000) * safeH))),
   };
+}
+
+export function normalizeDesktopToolArgs(
+  name: string,
+  args: Record<string, unknown>,
+  screenWidth: number,
+  screenHeight: number,
+): Record<string, unknown> {
+  const mappedArgs: Record<string, unknown> = { ...(args || {}) };
+  if (name === 'desktop_move' || name === 'desktop_click') {
+    const pt = scaleNormalizedPoint(mappedArgs.x, mappedArgs.y, screenWidth, screenHeight);
+    mappedArgs.x = pt.x;
+    mappedArgs.y = pt.y;
+    if (name === 'desktop_click' && typeof mappedArgs.button === 'string') {
+      const btn = mappedArgs.button.trim().toLowerCase().replace(/[\s_-]+/g, '');
+      if (btn === 'double' || btn === 'doubleclick' || btn === 'dblclick' || btn === 'dbl') {
+        mappedArgs.button = 'double';
+      } else if (btn === 'right' || btn === 'rightclick' || btn === 'context') {
+        mappedArgs.button = 'right';
+      } else if (btn === 'middle' || btn === 'wheel') {
+        mappedArgs.button = 'middle';
+      } else {
+        mappedArgs.button = 'left';
+      }
+    }
+  } else if (name === 'desktop_scroll') {
+    const pt = scaleNormalizedPoint(
+      mappedArgs.x ?? 500,
+      mappedArgs.y ?? 500,
+      screenWidth,
+      screenHeight,
+    );
+    mappedArgs.x = pt.x;
+    mappedArgs.y = pt.y;
+    if (typeof mappedArgs.direction === 'string') {
+      const dir = mappedArgs.direction.trim().toLowerCase();
+      mappedArgs.direction =
+        dir === 'up' || dir === 'down' || dir === 'left' || dir === 'right' ? dir : 'down';
+    }
+    const rawClicks = Number(mappedArgs.clicks);
+    mappedArgs.clicks = Number.isFinite(rawClicks)
+      ? Math.max(1, Math.min(25, Math.round(rawClicks)))
+      : 3;
+  } else if (name === 'desktop_drag') {
+    const startPt = scaleNormalizedPoint(
+      mappedArgs.startX,
+      mappedArgs.startY,
+      screenWidth,
+      screenHeight,
+    );
+    const endPt = scaleNormalizedPoint(
+      mappedArgs.endX,
+      mappedArgs.endY,
+      screenWidth,
+      screenHeight,
+    );
+    mappedArgs.startX = startPt.x;
+    mappedArgs.startY = startPt.y;
+    mappedArgs.endX = endPt.x;
+    mappedArgs.endY = endPt.y;
+  } else if (name === 'desktop_key' && typeof mappedArgs.key === 'string') {
+    mappedArgs.key = mappedArgs.key.trim();
+  } else if (name === 'browser_navigate' && typeof mappedArgs.url === 'string') {
+    mappedArgs.url = mappedArgs.url.trim();
+  }
+  return mappedArgs;
 }
 
 const NORMALIZED_COORD_TOOLS = new Set([
@@ -573,23 +643,7 @@ export async function executeDesktopTool(
   screenWidth: number,
   screenHeight: number,
 ): Promise<ExecutedDesktopResult> {
-  const mappedArgs: Record<string, unknown> = { ...args };
-  if (name === 'desktop_move' || name === 'desktop_click') {
-    const pt = scaleNormalizedPoint(args.x, args.y, screenWidth, screenHeight);
-    mappedArgs.x = pt.x;
-    mappedArgs.y = pt.y;
-  } else if (name === 'desktop_scroll') {
-    const pt = scaleNormalizedPoint(args.x ?? 500, args.y ?? 500, screenWidth, screenHeight);
-    mappedArgs.x = pt.x;
-    mappedArgs.y = pt.y;
-  } else if (name === 'desktop_drag') {
-    const startPt = scaleNormalizedPoint(args.startX, args.startY, screenWidth, screenHeight);
-    const endPt = scaleNormalizedPoint(args.endX, args.endY, screenWidth, screenHeight);
-    mappedArgs.startX = startPt.x;
-    mappedArgs.startY = startPt.y;
-    mappedArgs.endX = endPt.x;
-    mappedArgs.endY = endPt.y;
-  }
+  const mappedArgs = normalizeDesktopToolArgs(name, args, screenWidth, screenHeight);
 
   const rpcRes = await handleJsonRpcMessage({
     jsonrpc: '2.0',
@@ -631,10 +685,10 @@ export interface ToolOutcome {
 }
 
 const ACTION_VERBS_REGEX =
-  /\b(och|ochib|ochgin|yop|yopib|bos|bosgin|yoz|yozib|yarat|yaratib|o['‘`]?chir|o['‘`]?chirib|ishga tushir|tushir|yoq|yoqib|ulan|ulab|ko['‘`]?rsat|ko['‘`]?r|tekshir|o['‘`]?qi|o['‘`]?qib|saqla|qidir|top|topib|skrinshot|screenshot|rasm ol|bajar|bajargin|qil|qilib|ko['‘`]?chir|o['‘`]?rnat|to['‘`]?xtat|aylantir|kir|kirit|yubor|chiz|hisobla|kompilyatsiya|yangila|o['‘`]?qit|o['‘`]?rgan|oshir|tadqiq|izla|run|start|open|close|click|tap|press|type|write|create|make|delete|remove|read|list|scroll|move|drag|navigate|launch|execute|install|check|find|search|show|turn|vibrate|enable|disable|send|kill|train|study|открой|закрой|нажми|запусти|создай|удали|напиши|проверь|покажи)\b/i;
+  /\b(och|ochib|ochgin|yop|yopib|bos|bosgin|yoz|yozib|yarat|yaratib|o['‘`]?chir|o['‘`]?chirib|ishga tushir|tushir|yoq|yoqib|ulan|ulab|uz|uzib|ko['‘`]?rsat|ko['‘`]?r|tekshir|o['‘`]?qi|o['‘`]?qib|saqla|qidir|top|topib|skrinshot|screenshot|rasm ol|bajar|bajargin|qil|qilib|ko['‘`]?chir|o['‘`]?rnat|to['‘`]?xtat|aylantir|skroll|sur|surgin|tepaga|pastga|chapga|o['‘`]?ngga|qayt|orqaga|kir|kirit|yubor|chiz|hisobla|kompilyatsiya|yangila|tozala|tartibla|boshla|tanla|almashtir|kattalashtir|kichraytir|qo['‘`]?y|o['‘`]?qit|o['‘`]?rgan|oshir|tadqiq|izla|run|start|open|close|click|tap|press|type|write|create|make|delete|remove|read|list|scroll|swipe|move|drag|navigate|launch|execute|install|check|find|search|show|turn|vibrate|enable|disable|send|kill|train|study|play|pause|mute|unmute|refresh|reload|back|home|открой|закрой|нажми|запусти|создай|удали|напиши|проверь|покажи)\b/i;
 
 const ACTION_TARGET_REGEX =
-  /\b(terminal|powershell|bash|cmd|brauzer|browser|chrome|chromium|edge|youtube|google|instagram|reels|reel|tiktok|telefon|phone|android|kalkulyator|calculator|notepad|mousepad|explorer|fayl|file|papka|folder|ekran|screen|fonar|torch|chiroq|ovoz|volume|yorug['‘`]?lik|brightness|ilova|dastur|app|url|sayt|site|oyna|window|kod|code|skript|script|kompyuter|pc|qulf|lock|unlock|pin|parol|linux|xotira|bilim|biliming|cloud\s*storage|o['‘`]?zingni)\b/i;
+  /\b(terminal|powershell|bash|cmd|brauzer|browser|chrome|chromium|edge|youtube|google|instagram|reels|reel|tiktok|telegram|musiqa|music|video|telefon|phone|android|kalkulyator|calculator|notepad|mousepad|explorer|fayl|file|papka|folder|ekran|screen|fonar|torch|chiroq|ovoz|volume|yorug['‘`]?lik|brightness|ilova|dastur|app|url|sayt|site|oyna|window|kod|code|skript|script|kompyuter|pc|qulf|lock|unlock|pin|parol|linux|xotira|bilim|biliming|cloud\s*storage|sozlama|settings|o['‘`]?zingni)\b/i;
 
 const PURE_CHAT_REGEX =
   /^(salom|assalomu alaykum|qalaysan|qandaysan|rahmat|tashakkur|kim|seni kim|nima qila olasan|isming nima|hello|hi|hey|who are you|who created|how are you|thanks|thank you)[!?\s.,]*$/i;
@@ -674,15 +728,30 @@ export function guardEmptyExecutionReply(
     return cleanReply;
   }
 
-  const allFailed = outcomes.every((o) => !o.ok);
-  if (allFailed) {
-    const errSummary = outcomes
+  const failed = outcomes.filter((o) => !o.ok);
+  if (failed.length === outcomes.length) {
+    const errSummary = failed
       .map((o) => `${o.name}: ${o.error || 'xatolik yuz berdi'}`)
       .join('; ');
     if (!cleanReply || looksLikeCompletedClaim(cleanReply)) {
       return `Kechirasiz, Janob — buyruq bajarilmadi. Xatolik: ${errSummary}`;
     }
     return cleanReply;
+  }
+
+  if (failed.length > 0) {
+    const lastFailed = failed[failed.length - 1];
+    const replyLower = cleanReply.toLowerCase();
+    const mentionsFailure = /(xato|xatolik|bajarilmadi|muvaffaqiyatsiz|amalga oshmadi|failed|error)/i.test(
+      replyLower,
+    );
+    const lastToolSucceededLater =
+      outcomes.length > 0 &&
+      outcomes[outcomes.length - 1].ok &&
+      outcomes[outcomes.length - 1].name === lastFailed.name;
+    if (!mentionsFailure && !lastToolSucceededLater && looksLikeCompletedClaim(cleanReply)) {
+      return `${cleanReply} Eslatma: ${lastFailed.name} vositasida xatolik yuz berdi (${String(lastFailed.error || 'xatolik').slice(0, 120)}).`;
+    }
   }
 
   return cleanReply || 'Buyruq bajarildi, Janob.';
@@ -751,6 +820,10 @@ export function buildJarvisSystemInstruction(
     '1) `desktop_click`/`desktop_move`/`desktop_drag`/`desktop_scroll` da koordinatalarni 0..1000 oralig‘ida ber (`desktop_scroll` left/right ni ham qo‘llaydi). ' +
     '2) Takroriy ochishni oldini olish: Har bir UI/brauzer amali tugagach tizim ekran va tarmoq yuklanishi o‘tirishini kutib, yangi skrinshot + `foregroundWindow` + `openWindows` ni qaytaradi. Sekin yuklanayotgan ilova/sahifaga qayta `open_app`/`browser_navigate` yuborma — avval `openWindows` ni tekshir, `wait` kut yoki `window_control(action: "focus")` bilan mavjud oynani oldinga chiqar. ' +
     '3) Uzun yoki ko‘p qatorli matnda `desktop_type(..., paste: true)` yoki `clipboard_set`/`clipboard_get` ishlat. Fayl/tizim ishlarini `run_powershell`/`run_bash` va `file_read`/`file_write` bilan tez bajar. ' +
+    'ANIQLIK PROTOKOLI: ' +
+    '(a) Ishni bajarishdan oldin noaniq joyda `desktop_screenshot` / `window_list` / `file_read` bilan haqiqiy holatni tekshir; ' +
+    '(b) UI bosishda koordinatani nishon markaziga aniq (0..1000) qo‘y va natijani tekshir — agar ekran o‘zgarmagan bo‘lsa xuddi shu nuqtani qayta bosma, klaviatura yorlig‘i yoki terminal buyrug‘iga o‘t; ' +
+    '(c) Kod/fayl/tizim buyrug‘i xato qaytarsa, xato xabarini o‘qib sababini tuzatib qayta tekshir — xato holatda "bajarildi" dema. ' +
     'QAT‘IY QOIDA: Agar foydalanuvchi tizimda amal bajarishni yoki o‘qish/qidirishni buyursa, hech qachon vosita chaqirmasdan "bajarildi" dema — albatta tegishli MCP vositasini chaqir. ' +
     'Javoblaring foydalanuvchi tilida (odatda o‘zbek tilida), oddiy buyruqlarda lo‘nda (1-2 gap), strategik/tahliliy savollar va o‘qitish hisobotlarida esa chuqur va tiniq bo‘lsin; ovoz sintezi qulayligi uchun *, **, ` kabi markdown belgilarni ishlatma.' +
     formatUserPersonalizationContext(userContext) +
@@ -1007,6 +1080,10 @@ async function runOpenAiProviderChat(
     }
   }
 
+  let lastToolSignature = '';
+  let identicalCallStreak = 0;
+  let consecutiveErrors = 0;
+
   for (let step = 0; step < maxSteps; step += 1) {
     if (params.signal?.aborted) throw new Error('Vazifa bekor qilindi.');
     const assistantMsg = completion.choices?.[0]?.message;
@@ -1032,6 +1109,8 @@ async function runOpenAiProviderChat(
     });
 
     const stepImages: Array<{ data: string; mimeType: string }> = [];
+    let stepHadError = false;
+    let stepRepeatedSameCall = false;
     for (const call of toolCalls) {
       const toolName = call.function?.name || '';
       let parsedArgs: Record<string, unknown> = {};
@@ -1039,6 +1118,7 @@ async function runOpenAiProviderChat(
         try {
           parsedArgs = JSON.parse(call.function.arguments) as Record<string, unknown>;
         } catch (parseErr) {
+          stepHadError = true;
           const errMsg = `Invalid JSON tool arguments for ${toolName}: ${(parseErr as Error).message}`;
           toolOutcomes.push({ name: toolName, ok: false, error: errMsg });
           params.onEvent?.({ type: 'tool_done', tool: toolName, ok: false });
@@ -1050,11 +1130,20 @@ async function runOpenAiProviderChat(
           continue;
         }
       }
+      const sig = `${toolName}:${JSON.stringify(parsedArgs)}`;
+      if (sig === lastToolSignature) {
+        identicalCallStreak += 1;
+        if (identicalCallStreak >= 2) stepRepeatedSameCall = true;
+      } else {
+        lastToolSignature = sig;
+        identicalCallStreak = 0;
+      }
       params.executedTools.push(toolName);
       params.onEvent?.({ type: 'tool_start', tool: toolName });
       try {
         const execRes = await executeDesktopTool(toolName, parsedArgs, params.screenW, params.screenH);
         const ok = Boolean(execRes.responsePayload.ok);
+        if (!ok) stepHadError = true;
         toolOutcomes.push({
           name: toolName,
           ok,
@@ -1071,6 +1160,7 @@ async function runOpenAiProviderChat(
           content: JSON.stringify(execRes.responsePayload),
         });
       } catch (err) {
+        stepHadError = true;
         const errMsg = (err as Error).message;
         toolOutcomes.push({ name: toolName, ok: false, error: errMsg });
         params.onEvent?.({ type: 'tool_done', tool: toolName, ok: false });
@@ -1082,6 +1172,8 @@ async function runOpenAiProviderChat(
         });
       }
     }
+
+    consecutiveErrors = stepHadError ? consecutiveErrors + 1 : 0;
 
     if (supportsVisionDefault && stepImages.length > 0) {
       // Keep only the newest image_url in the conversation to avoid token/payload bloat on multi-step tasks
@@ -1113,6 +1205,20 @@ async function runOpenAiProviderChat(
             },
           },
         ],
+      });
+    }
+
+    if (stepRepeatedSameCall) {
+      messages.push({
+        role: 'user',
+        content:
+          'DIQQAT (LOOP HIMOYASI): Aynan bir xil vosita va parametrlar ketma-ket takrorlandi. Buni takrorlamang — desktop_screenshot/window_list bilan holatni tekshiring va boshqa usulni qo‘llang.',
+      });
+    } else if (consecutiveErrors >= 2) {
+      messages.push({
+        role: 'user',
+        content:
+          `DIQQAT: Ketma-ket ${consecutiveErrors} ta xatolik yuz berdi. Xato matnini tahlil qilib boshqa ishlaydigan yechim yo‘lini qo‘llang.`,
       });
     }
 
@@ -1602,11 +1708,16 @@ export async function runJarvisChat(
       !(isGeminiLocationTemporarilyBlocked() && hasBackupProvidersReady())
     ) {
       try {
+        const isActionReq = isLikelyActionRequest(message);
+        const chatThinkingLevel = isActionReq ? ThinkingLevel.MEDIUM : ThinkingLevel.LOW;
+        const chatKeepScreenshots = isActionReq ? 2 : 1;
         const toolOutcomes: ToolOutcome[] = [];
         let response = await generateGeminiWithKeyRotation({
           contents,
           systemInstruction,
           toolDeclarations,
+          thinkingLevel: chatThinkingLevel,
+          keepLatestScreenshots: chatKeepScreenshots,
         });
 
         if (!response.functionCalls || response.functionCalls.length === 0) {
@@ -1614,7 +1725,7 @@ export async function runJarvisChat(
             response.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined,
             response.text,
           );
-          if (isLikelyActionRequest(message) || looksLikeCompletedClaim(draftText)) {
+          if (isActionReq || looksLikeCompletedClaim(draftText)) {
             const retryContents: Content[] = [
               ...contents,
               { role: 'model', parts: [{ text: draftText || 'Tushundim.' }] },
@@ -1632,6 +1743,8 @@ export async function runJarvisChat(
                 contents: retryContents,
                 systemInstruction,
                 toolDeclarations,
+                thinkingLevel: ThinkingLevel.MEDIUM,
+                keepLatestScreenshots: 2,
                 toolConfig: {
                   functionCallingConfig: { mode: FunctionCallingConfigMode.ANY },
                 },
@@ -1648,6 +1761,9 @@ export async function runJarvisChat(
 
         let lastErrorSig = '';
         let repeatedErrorCount = 0;
+        let lastToolSignature = '';
+        let identicalCallStreak = 0;
+        let consecutiveErrors = 0;
 
         for (let step = 0; step < MAX_TOOL_STEPS; step += 1) {
           const calls = response.functionCalls;
@@ -1661,9 +1777,20 @@ export async function runJarvisChat(
           const responseParts: Part[] = [];
           let stepFailed = false;
           let stepErrorSig = '';
+          let stepRepeatedSameCall = false;
           for (const call of calls) {
             const toolName = call.name || '';
             const toolArgs = (call.args || {}) as Record<string, unknown>;
+            const sig = `${toolName}:${JSON.stringify(toolArgs)}`;
+            if (sig === lastToolSignature) {
+              identicalCallStreak += 1;
+              if (identicalCallStreak >= 2) {
+                stepRepeatedSameCall = true;
+              }
+            } else {
+              lastToolSignature = sig;
+              identicalCallStreak = 0;
+            }
             executedTools.push(toolName);
             onEvent?.({ type: 'tool_start', tool: toolName });
             try {
@@ -1710,11 +1837,27 @@ export async function runJarvisChat(
             }
           }
 
+          consecutiveErrors = stepFailed ? consecutiveErrors + 1 : 0;
+
           if (stepFailed && stepErrorSig && stepErrorSig === lastErrorSig) {
             repeatedErrorCount += 1;
           } else {
             lastErrorSig = stepFailed ? stepErrorSig : '';
             repeatedErrorCount = stepFailed ? 1 : 0;
+          }
+
+          if (stepRepeatedSameCall) {
+            responseParts.push({
+              text:
+                'DIQQAT (LOOP HIMOYASI): Siz aynan bir xil vosita va parametrlarni ketma-ket takrorladingiz, lekin holat o‘zgarmadi. ' +
+                'Buni qayta takrorlamang — desktop_screenshot() yoki window_list() bilan holatni tekshiring va boshqa usulni (klaviatura yorlig‘i, terminal buyrug‘i, boshqa koordinata) qo‘llang.',
+            });
+          } else if (consecutiveErrors >= 2) {
+            responseParts.push({
+              text:
+                `DIQQAT (XATOLIKDAN TIKLANISH): Ketma-ket ${consecutiveErrors} ta xatolik yuz berdi. ` +
+                'Xato matnini tahlil qilib boshqa ishlaydigan yechim yo‘lini qo‘llang.',
+            });
           }
 
           contents.push({ role: 'user', parts: responseParts });
@@ -1723,6 +1866,8 @@ export async function runJarvisChat(
             contents,
             systemInstruction,
             toolDeclarations: stopTools ? undefined : toolDeclarations,
+            thinkingLevel: ThinkingLevel.MEDIUM,
+            keepLatestScreenshots: 2,
           });
           if (repeatedErrorCount >= 3) break;
         }

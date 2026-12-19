@@ -402,6 +402,7 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
     screenshot: TaskScreenshotProof | undefined,
     extraNotes: string[],
     onEvent?: (event: JarvisTaskStreamEvent) => void,
+    failedTools: string[] = [],
   ): Promise<TaskEvaluation> {
     if (!screenshot?.data) {
       return {
@@ -431,13 +432,16 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         systemInstruction:
           'Sen qat‘iy QA muhandisi va avtonom natija tekshiruvchisan. Senga foydalanuvchining topshirig‘i, o‘zgartirilgan fayllar, URL va ekrandan olingan HAQIQIY skrinshot beriladi. ' +
           `Vazifa turi: ${session.domain}. ${domainGuidance} ` +
-          'Skrinshotga sinchiklab qara va halol baho ber: agar topshiriq hali chala bo‘lsa, yuklanayotgan bo‘lsa, xato chiqqan bo‘lsa yoki talab qilingan to‘liq darajaga (masalan SaaS/PaaS) yetmagan bo‘lsa passed: false qo‘y va issuesFound ga keyingi qadamda aynan nima qilish kerakligini yoz. ' +
+          'Skrinshotga sinchiklab qara va halol baho ber: agar topshiriq hali chala bo‘lsa, yuklanayotgan bo‘lsa, xato chiqqan bo‘lsa, muhim vosita xato qaytargan bo‘lsa (pastdagi ro‘yxatda tuzatilmagan bo‘lsa) yoki talab qilingan to‘liq darajaga (masalan SaaS/PaaS) yetmagan bo‘lsa passed: false qo‘y va issuesFound ga keyingi qadamda aynan nima qilish kerakligini yoz. ' +
           'Javob FAQAT JSON: { "passed": boolean, "summary": string, "visualChecks": string[], "issuesFound": string[] }',
         prompt:
           `Foydalanuvchi talabi:\n${session.enrichedSpec}\n\n` +
           `Vazifa raundi: ${session.round}/${session.maxRounds}\n` +
           `O‘zgartirilgan fayllar: ${session.filesChanged.join(', ') || 'yo‘q (GUI/brauzer vazifasi)'}\n` +
           `Faol URL: ${session.previewUrl || 'aniqlanmadi'}\n` +
+          (failedTools.length > 0
+            ? `Ushbu raundda xato bergan vositalar:\n- ${failedTools.slice(-6).join('\n- ')}\n`
+            : '') +
           `Agent hisoboti: ${roundSummary}`,
         image: { data: screenshot.data, mimeType: screenshot.mimeType },
         thinkingLevel: ThinkingLevel.MEDIUM,
@@ -507,6 +511,10 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
       'Sen J.A.R.V.I.S. — shoh_tech yaratgan shaxsiy raqamli intellekt, strategik hamkor, psixologik tahlilchi va universal avtonom agentisan. ' +
       'Har doim mantiqiy, bosiq, sodiq, strategik chuqurlik bilan ishla; foydalanuvchi vaqtini qadrla, muammoning mohiyatiga to‘g‘ridan-to‘g‘ri o‘t. ' +
       'XOTIRA VA O‘ZINI O‘QITISH: Vazifani rejalashtirish va bajarishda avvalo Cloud Storage RAG xotirangdagi bilimlarga va `knowledge_search` ga tayan; agar yangi bilim kerak bo‘lsa `self_train` / `web_search` / `knowledge_save` vositalaridan foydalan. ' +
+      'ANIQLIK VA TEKSHIRUV PROTOKOLI: (1) O‘zgartirish yoki bosishdan oldin joriy holatni (`desktop_screenshot`, `window_list`, `file_read`) tekshir; ' +
+      '(2) Xuddi shu muvaffaqiyatsiz harakatni takrorlama — xato matnini tahlil qilib boshqa yo‘l (terminal/PowerShell, klaviatura yorlig‘i, aniq koordinata) tanla; ' +
+      '(3) Kod yozgach `node --check`/test/HTTP 200 bilan tekshir; ' +
+      '(4) Yakuniy skrinshotda natija aniq ko‘rinmaguncha vazifani tugadi deb e‘lon qilma. ' +
       `Hozirgi faol muhit: ${env.screenInfo}. `;
 
     const isPhone =
@@ -633,9 +641,15 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
         let sawExecutionStep = false;
         let sawBrowserOpen = false;
         const roundNotes: string[] = [];
+        const roundFailedTools: string[] = [];
 
         const handleToolExecuted: ToolExecutionCallback = ({ name, args, result, error }) => {
           toolActionSeq += 1;
+          if (error) {
+            roundFailedTools.push(`${name}: ${String(error).slice(0, 140)}`);
+          } else if (result && !result.responsePayload.ok) {
+            roundFailedTools.push(`${name}: ${String(result.responsePayload.output || 'xatolik').slice(0, 140)}`);
+          }
 
           const mutatingTools = new Set([
             'file_write',
@@ -848,6 +862,7 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
           session.latestScreenshot,
           roundNotes,
           onEvent,
+          roundFailedTools,
         );
         session.evaluation = evaluation;
         onEvent?.({ type: 'evaluation', evaluation });
@@ -896,7 +911,7 @@ export function createTaskManager(injectedDeps?: Partial<TaskAgentDeps>) {
             ? roundRes.executedTools.slice(-10).join(', ')
             : 'vosita chaqirilmadi';
         completedRoundsLog.push(
-          `- Raund #${attempt}: vositalar=[${toolsSummary}]${session.previewUrl ? `, URL=${session.previewUrl}` : ''}${session.filesChanged.length > 0 ? `, fayllar=${session.filesChanged.slice(-6).join(', ')}` : ''}${roundNotes.length > 0 ? `, eslatma=${roundNotes.slice(-2).join('; ')}` : ''}. Baho: ${evaluation.summary}`,
+          `- Raund #${attempt}: vositalar=[${toolsSummary}]${session.previewUrl ? `, URL=${session.previewUrl}` : ''}${session.filesChanged.length > 0 ? `, fayllar=${session.filesChanged.slice(-6).join(', ')}` : ''}${roundFailedTools.length > 0 ? `, xatolar=[${roundFailedTools.slice(-3).join(' | ')}]` : ''}${roundNotes.length > 0 ? `, eslatma=${roundNotes.slice(-2).join('; ')}` : ''}. Baho: ${evaluation.summary}`,
         );
         roundIssues = evaluation.issuesFound.length > 0 ? evaluation.issuesFound : [evaluation.summary];
         setStepStatus(session, 3, 'in_progress', `Davom ettirilmoqda (${roundIssues.length} ta band)`, onEvent);

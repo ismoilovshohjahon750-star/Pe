@@ -346,3 +346,75 @@ test('Universal Task Mode drives external web automation (aistudio.google.com Sa
   assert.ok(capturedSystemPrompt.includes('TASHQI PLATFORMADA'));
   assert.ok(capturedSystemPrompt.includes('browser_navigate'));
 });
+
+test('Autonomous task surfaces failed tool errors to QA evaluator and next refinement round', async () => {
+  let evalPromptSeen = '';
+  let secondRoundPromptSeen = '';
+  let roundCount = 0;
+
+  const manager = createTaskManager({
+    hasKeys: () => true,
+    getScreenEnv: () => ({
+      target: 'linux',
+      realStatus: createInitialRealAgentStatus(),
+      activeFrame: null,
+      screenW: 1280,
+      screenH: 720,
+      screenInfo: 'Debian GNU/Linux 12 X11 desktop (1280x720)',
+    }),
+    generateJson: async ({ systemInstruction, prompt }) => {
+      if (systemInstruction.includes('aniqlashtiruvchi savollar')) {
+        return { needsClarification: false, summary: 'Tayyor.', questions: [] } as never;
+      }
+      if (roundCount === 1) {
+        evalPromptSeen = prompt;
+        return {
+          passed: false,
+          summary: 'Buyruq xatolik berdi, qayta bajarish kerak.',
+          issuesFound: ['Port bandligi sababli server ishga tushmadi'],
+        } as never;
+      }
+      return {
+        passed: true,
+        summary: 'Xatolik tuzatildi va server ishga tushdi.',
+        issuesFound: [],
+      } as never;
+    },
+    runAgentRound: async ({ prompt, systemInstruction, onToolExecuted }) => {
+      roundCount += 1;
+      assert.ok(systemInstruction.includes('ANIQLIK VA TEKSHIRUV PROTOKOLI'));
+      if (roundCount === 1) {
+        onToolExecuted?.({
+          name: 'run_bash',
+          args: { command: 'node server.mjs' },
+          result: { responsePayload: { ok: false, output: 'EADDRINUSE: port 3000' }, images: [] },
+        });
+      } else {
+        secondRoundPromptSeen = prompt;
+        onToolExecuted?.({
+          name: 'desktop_screenshot',
+          args: {},
+          result: {
+            responsePayload: { ok: true, output: 'Captured' },
+            images: [{ data: 'FIXED_SHOT', mimeType: 'image/jpeg' }],
+          },
+        });
+      }
+      return { reply: `Round ${roundCount}`, executedTools: ['run_bash'] };
+    },
+    execTool: async () => ({
+      responsePayload: { ok: true, output: 'Captured' },
+      images: [{ data: 'ROUND1_SHOT', mimeType: 'image/jpeg' }],
+    }),
+  });
+
+  const finalState = await manager.startTask(
+    'Desktopdagi server.mjs skriptini ishga tushir va ishlayotganini tekshir',
+  );
+
+  assert.equal(roundCount, 2);
+  assert.ok(evalPromptSeen.includes('EADDRINUSE: port 3000'));
+  assert.ok(secondRoundPromptSeen.includes('EADDRINUSE: port 3000'));
+  assert.equal(finalState.phase, 'awaiting_approval');
+});
+

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import {
   AlertTriangle,
   Bot,
@@ -57,7 +57,20 @@ interface JarvisMessage {
   isError?: boolean;
 }
 
-type VoicePhase = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
+export type VoicePhase = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
+
+export interface JarvisLiveVoiceSnapshot {
+  active: boolean;
+  phase: VoicePhase;
+  speechActive: boolean;
+  activeTools: string[];
+  lastReply: string;
+}
+
+export interface JarvisVoiceHandle {
+  stop: () => void;
+  toggle: () => void;
+}
 
 interface JarvisModalProps {
   open: boolean;
@@ -66,6 +79,8 @@ interface JarvisModalProps {
   quickPrompts?: string[];
   pendingPrompt?: { id: number; text: string } | null;
   onToolActivity?: (event: { type: 'tool_start' | 'tool_done' | 'done'; tool?: string }) => void;
+  onLiveVoiceChange?: (snapshot: JarvisLiveVoiceSnapshot) => void;
+  voiceHandleRef?: MutableRefObject<JarvisVoiceHandle | null>;
 }
 
 function blobToBase64(blob: Blob): Promise<string> {
@@ -132,6 +147,8 @@ export function JarvisModal({
   quickPrompts,
   pendingPrompt,
   onToolActivity,
+  onLiveVoiceChange,
+  voiceHandleRef,
 }: JarvisModalProps) {
   const [mode, setMode] = useState<JarvisAssistantMode>('chat');
 
@@ -172,9 +189,11 @@ export function JarvisModal({
   const listRef = useRef<HTMLDivElement | null>(null);
   const taskScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesRef = useRef<JarvisMessage[]>([]);
-  const openRef = useRef(open);
   const liveModeRef = useRef(false);
   const sessionTokenRef = useRef(0);
+  const consecutiveVoiceErrorsRef = useRef(0);
+  const lastVoiceReplyRef = useRef('');
+  const retryTimerRef = useRef<number | null>(null);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -190,7 +209,6 @@ export function JarvisModal({
   const startListeningRef = useRef<(token: number) => Promise<void>>(async () => {});
 
   messagesRef.current = messages;
-  openRef.current = open;
 
   const cleanupCaptureResources = useCallback(() => {
     if (vadIntervalRef.current !== null) {
@@ -247,7 +265,13 @@ export function JarvisModal({
   const stopLiveMode = useCallback(() => {
     sessionTokenRef.current += 1;
     liveModeRef.current = false;
+    consecutiveVoiceErrorsRef.current = 0;
+    lastVoiceReplyRef.current = '';
     stopReasonRef.current = 'manual';
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     setLiveMode(false);
     setVoicePhase('idle');
     setSpeechActive(false);
@@ -263,7 +287,7 @@ export function JarvisModal({
     if (listRef.current) {
       listRef.current.scrollTop = listRef.current.scrollHeight;
     }
-  }, [messages, sending, liveTools, liveMode, voicePhase]);
+  }, [messages, sending, liveTools, liveMode, voicePhase, open]);
 
   useEffect(() => {
     if (taskScrollRef.current) {
@@ -272,14 +296,42 @@ export function JarvisModal({
   }, [taskState, taskActiveTool, taskBusy, taskError]);
 
   useEffect(() => {
-    if (!open && liveModeRef.current) {
-      stopLiveMode();
-    }
-  }, [open, stopLiveMode]);
+    onLiveVoiceChange?.({
+      active: liveMode,
+      phase: voicePhase,
+      speechActive,
+      activeTools: liveTools,
+      lastReply: lastVoiceReplyRef.current,
+    });
+  }, [liveMode, voicePhase, speechActive, liveTools, onLiveVoiceChange]);
+
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        liveModeRef.current &&
+        audioCtxRef.current &&
+        audioCtxRef.current.state === 'suspended'
+      ) {
+        void audioCtxRef.current.resume().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
       stopLiveMode();
+      onLiveVoiceChange?.({
+        active: false,
+        phase: 'idle',
+        speechActive: false,
+        activeTools: [],
+        lastReply: '',
+      });
       if (taskAbortRef.current) {
         taskAbortRef.current.abort();
         taskAbortRef.current = null;
@@ -289,7 +341,7 @@ export function JarvisModal({
         audioCtxRef.current = null;
       }
     };
-  }, [stopLiveMode]);
+  }, [stopLiveMode, onLiveVoiceChange]);
 
   useEffect(() => {
     if (pendingPrompt?.text) {
@@ -851,7 +903,7 @@ export function JarvisModal({
 
   const playWavAudio = useCallback(
     async (audioBase64: string, mimeType: string, token: number): Promise<void> => {
-      if (sessionTokenRef.current !== token || !liveModeRef.current || !openRef.current) return;
+      if (sessionTokenRef.current !== token || !liveModeRef.current) return;
       cleanupPlaybackResources();
 
       const ctx = audioCtxRef.current;
@@ -861,7 +913,7 @@ export function JarvisModal({
             await ctx.resume();
           }
           const decoded = await decodeAudioDataCompat(ctx, base64ToArrayBuffer(audioBase64));
-          if (sessionTokenRef.current !== token || !liveModeRef.current || !openRef.current) return;
+          if (sessionTokenRef.current !== token || !liveModeRef.current) return;
           await new Promise<void>((resolve) => {
             const source = ctx.createBufferSource();
             source.buffer = decoded;
@@ -896,7 +948,7 @@ export function JarvisModal({
         }
       }
 
-      if (sessionTokenRef.current !== token || !liveModeRef.current || !openRef.current) return;
+      if (sessionTokenRef.current !== token || !liveModeRef.current) return;
       await new Promise<void>((resolve) => {
         const audio = new Audio(`data:${mimeType || 'audio/wav'};base64,${audioBase64}`);
         activeAudioElRef.current = audio;
@@ -918,8 +970,9 @@ export function JarvisModal({
     async (replyText: string, token: number) => {
       const cleanedSpeech = prepareTextForSpeech(replyText);
       if (!cleanedSpeech) return;
-      if (sessionTokenRef.current !== token || !liveModeRef.current || !openRef.current) return;
+      if (sessionTokenRef.current !== token || !liveModeRef.current) return;
 
+      lastVoiceReplyRef.current = replyText.trim();
       setVoicePhase('speaking');
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
       fetchAbortRef.current = controller;
@@ -936,7 +989,7 @@ export function JarvisModal({
           mimeType?: string;
           error?: string;
         };
-        if (sessionTokenRef.current !== token || !liveModeRef.current || !openRef.current) return;
+        if (sessionTokenRef.current !== token || !liveModeRef.current) return;
         if (!res.ok || data.error || !data.audioBase64) {
           throw new Error(data.error || 'Ovoz sintezida xatolik yuz berdi.');
         }
@@ -963,7 +1016,7 @@ export function JarvisModal({
 
   const startListeningTurn = useCallback(
     async (token: number) => {
-      if (!liveModeRef.current || !openRef.current || sessionTokenRef.current !== token) return;
+      if (!liveModeRef.current || sessionTokenRef.current !== token) return;
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
         setMessages((prev) => [
           ...prev,
@@ -1001,7 +1054,7 @@ export function JarvisModal({
           }
         }
 
-        if (!liveModeRef.current || !openRef.current || sessionTokenRef.current !== token) {
+        if (!liveModeRef.current || sessionTokenRef.current !== token) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
@@ -1085,7 +1138,7 @@ export function JarvisModal({
           }
           setSpeechActive(false);
 
-          if (!liveModeRef.current || !openRef.current || sessionTokenRef.current !== token) {
+          if (!liveModeRef.current || sessionTokenRef.current !== token) {
             return;
           }
 
@@ -1100,6 +1153,19 @@ export function JarvisModal({
             void startListeningRef.current(token);
             return;
           }
+
+          const scheduleRetryListen = (delayMs = 900) => {
+            if (sessionTokenRef.current !== token || !liveModeRef.current) return;
+            if (retryTimerRef.current !== null) {
+              window.clearTimeout(retryTimerRef.current);
+            }
+            retryTimerRef.current = window.setTimeout(() => {
+              retryTimerRef.current = null;
+              if (sessionTokenRef.current === token && liveModeRef.current) {
+                void startListeningRef.current(token);
+              }
+            }, delayMs);
+          };
 
           void (async () => {
             setVoicePhase('transcribing');
@@ -1126,11 +1192,12 @@ export function JarvisModal({
                 fetchAbortRef.current = null;
               }
 
-              if (sessionTokenRef.current !== token || !liveModeRef.current || !openRef.current) {
+              if (sessionTokenRef.current !== token || !liveModeRef.current) {
                 return;
               }
 
               if (!res.ok || data.error) {
+                consecutiveVoiceErrorsRef.current += 1;
                 setMessages((prev) => [
                   ...prev,
                   {
@@ -1140,7 +1207,11 @@ export function JarvisModal({
                     isError: true,
                   },
                 ]);
-                stopLiveMode();
+                if (consecutiveVoiceErrorsRef.current >= 3) {
+                  stopLiveMode();
+                } else {
+                  scheduleRetryListen(1100);
+                }
                 return;
               }
 
@@ -1152,18 +1223,24 @@ export function JarvisModal({
 
               setVoicePhase('thinking');
               const replyText = await executeChatRequest(transcript, token);
-              if (sessionTokenRef.current !== token || !liveModeRef.current || !openRef.current) {
+              if (sessionTokenRef.current !== token || !liveModeRef.current) {
                 return;
               }
 
               if (replyText) {
+                consecutiveVoiceErrorsRef.current = 0;
                 await speakJarvisReply(replyText, token);
               } else {
-                stopLiveMode();
+                consecutiveVoiceErrorsRef.current += 1;
+                if (consecutiveVoiceErrorsRef.current >= 3) {
+                  stopLiveMode();
+                  return;
+                }
+                scheduleRetryListen(1300);
                 return;
               }
 
-              if (sessionTokenRef.current === token && liveModeRef.current && openRef.current) {
+              if (sessionTokenRef.current === token && liveModeRef.current) {
                 void startListeningRef.current(token);
               }
             } catch (err) {
@@ -1172,6 +1249,7 @@ export function JarvisModal({
               }
               if ((err as Error).name === 'AbortError') return;
               if (sessionTokenRef.current === token && liveModeRef.current) {
+                consecutiveVoiceErrorsRef.current += 1;
                 setMessages((prev) => [
                   ...prev,
                   {
@@ -1181,7 +1259,11 @@ export function JarvisModal({
                     isError: true,
                   },
                 ]);
-                stopLiveMode();
+                if (consecutiveVoiceErrorsRef.current >= 3) {
+                  stopLiveMode();
+                } else {
+                  scheduleRetryListen(1200);
+                }
               }
             }
           })();
@@ -1229,30 +1311,61 @@ export function JarvisModal({
 
   startListeningRef.current = startListeningTurn;
 
-  if (!open) return null;
-
-  const sendMessage = async () => {
-    const trimmed = input.trim();
-    if (!trimmed || sending) return;
-    if (liveModeRef.current) {
-      stopLiveMode();
-    }
-    setInput('');
-    await executeChatRequest(trimmed);
-  };
-
-  const toggleLiveVoiceMode = () => {
+  const toggleLiveVoiceMode = useCallback(() => {
     if (liveModeRef.current) {
       stopLiveMode();
       return;
     }
 
+    consecutiveVoiceErrorsRef.current = 0;
     ensureAudioContextUnlocked();
     const nextToken = sessionTokenRef.current + 1;
     sessionTokenRef.current = nextToken;
     liveModeRef.current = true;
     setLiveMode(true);
     void startListeningTurn(nextToken);
+  }, [ensureAudioContextUnlocked, startListeningTurn, stopLiveMode]);
+
+  useEffect(() => {
+    if (!voiceHandleRef) return;
+    voiceHandleRef.current = {
+      stop: stopLiveMode,
+      toggle: toggleLiveVoiceMode,
+    };
+    return () => {
+      voiceHandleRef.current = null;
+    };
+  }, [voiceHandleRef, stopLiveMode, toggleLiveVoiceMode]);
+
+  if (!open) return null;
+
+  const sendMessage = async () => {
+    const trimmed = input.trim();
+    if (!trimmed || sending) return;
+    const keepLive = liveModeRef.current;
+    if (keepLive) {
+      // Interrupt current capture/playback while sending typed message, then resume listening
+      sessionTokenRef.current += 1;
+      cleanupCaptureResources();
+      cleanupPlaybackResources();
+      if (fetchAbortRef.current) {
+        fetchAbortRef.current.abort();
+        fetchAbortRef.current = null;
+      }
+      setVoicePhase('thinking');
+    }
+    setInput('');
+    const replyText = await executeChatRequest(trimmed);
+    if (keepLive && liveModeRef.current) {
+      const nextToken = sessionTokenRef.current + 1;
+      sessionTokenRef.current = nextToken;
+      if (replyText) {
+        await speakJarvisReply(replyText, nextToken);
+      }
+      if (liveModeRef.current && sessionTokenRef.current === nextToken) {
+        void startListeningTurn(nextToken);
+      }
+    }
   };
 
   const phaseLabel =
@@ -1293,11 +1406,13 @@ export function JarvisModal({
           )}
           <button
             type="button"
-            onClick={() => {
-              stopLiveMode();
-              onClose();
-            }}
+            onClick={onClose}
             aria-label="J.A.R.V.I.S. panelini yopish"
+            title={
+              liveMode
+                ? 'Oynani yopish (jonli ovozli muloqot fonda davom etadi)'
+                : 'J.A.R.V.I.S. panelini yopish'
+            }
             className="p-1.5 rounded-xl text-white/70 hover:text-white hover:bg-white/[0.1] border border-transparent hover:border-white/[0.14] transition-all cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
           >
             <X className="w-4 h-4" strokeWidth={1.75} />
@@ -1330,10 +1445,7 @@ export function JarvisModal({
             type="button"
             role="tab"
             aria-selected={mode === 'task'}
-            onClick={() => {
-              if (liveModeRef.current) stopLiveMode();
-              setMode('task');
-            }}
+            onClick={() => setMode('task')}
             className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-medium whitespace-nowrap transition-all duration-150 cursor-pointer ${
               mode === 'task'
                 ? 'bg-cyan-400/22 text-cyan-50 border border-cyan-200/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.34),0_4px_12px_rgba(6,182,212,0.18)]'
@@ -1347,10 +1459,7 @@ export function JarvisModal({
             type="button"
             role="tab"
             aria-selected={mode === 'memory'}
-            onClick={() => {
-              if (liveModeRef.current) stopLiveMode();
-              setMode('memory');
-            }}
+            onClick={() => setMode('memory')}
             className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-medium whitespace-nowrap transition-all duration-150 cursor-pointer ${
               mode === 'memory'
                 ? 'bg-violet-400/24 text-violet-50 border border-violet-200/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.34),0_4px_12px_rgba(139,92,246,0.2)]'
