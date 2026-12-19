@@ -465,11 +465,22 @@ async function startServer() {
           break;
         case 'user:real_scroll':
           if (realWin10Bridge.getStatus().connected) {
+            const rawDir = String(msg.direction ?? '');
+            const direction =
+              rawDir === 'up' || rawDir === 'down' || rawDir === 'left' || rawDir === 'right'
+                ? rawDir
+                : Number(msg.deltaY ?? 0) > 0
+                  ? 'down'
+                  : 'up';
+            const rawClicks = Number(msg.clicks ?? 3);
+            const clicks = Number.isFinite(rawClicks)
+              ? Math.max(1, Math.min(12, Math.round(rawClicks)))
+              : 3;
             await realWin10Bridge.executeOnAgent('desktop_scroll', {
               x: Number(msg.x ?? 640),
               y: Number(msg.y ?? 360),
-              direction: Number(msg.deltaY ?? 0) > 0 ? 'down' : 'up',
-              clicks: 3,
+              direction,
+              clicks,
             });
           }
           break;
@@ -1602,11 +1613,22 @@ async function startServer() {
               break;
             case 'user:real_scroll':
               if (realWin10Bridge.getStatus().connected) {
+                const rawDir = String(msg.direction ?? '');
+                const direction =
+                  rawDir === 'up' || rawDir === 'down' || rawDir === 'left' || rawDir === 'right'
+                    ? rawDir
+                    : Number(msg.deltaY ?? 0) > 0
+                      ? 'down'
+                      : 'up';
+                const rawClicks = Number(msg.clicks ?? 3);
+                const clicks = Number.isFinite(rawClicks)
+                  ? Math.max(1, Math.min(12, Math.round(rawClicks)))
+                  : 3;
                 await realWin10Bridge.executeOnAgent('desktop_scroll', {
                   x: Number(msg.x ?? 640),
                   y: Number(msg.y ?? 360),
-                  direction: Number(msg.deltaY ?? 0) > 0 ? 'down' : 'up',
-                  clicks: 3,
+                  direction,
+                  clicks,
                 });
               }
               break;

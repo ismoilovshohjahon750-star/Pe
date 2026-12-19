@@ -827,8 +827,15 @@ export default function App() {
                 onClickAt={(x, y, button) =>
                   sendWs({ type: 'user:real_click', x, y, button })
                 }
-                onScrollAt={(x, y, deltaY) =>
-                  sendWs({ type: 'user:real_scroll', x, y, deltaY })
+                onScrollAt={(x, y, deltaY, clicks, direction) =>
+                  sendWs({
+                    type: 'user:real_scroll',
+                    x,
+                    y,
+                    deltaY,
+                    ...(typeof clicks === 'number' ? { clicks } : {}),
+                    ...(direction ? { direction } : {}),
+                  })
                 }
                 onTypeText={(text, enter) =>
                   sendWs({ type: 'user:real_type', text, enter })
